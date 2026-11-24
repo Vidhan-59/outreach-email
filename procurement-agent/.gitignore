@@ -1,0 +1,14 @@
+node_modules/
+.next/
+out/
+.vercel/
+*.tsbuildinfo
+next-env.d.ts
+.env
+.env*.local
+.well-known/workflow/
+.swc/
+npm-debug.log*
+# Never commit contact data exports
+*.xlsx
+*.csv

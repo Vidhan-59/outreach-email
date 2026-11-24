@@ -1,0 +1,79 @@
+:root {
+  --forest: #12432f;
+  --forest-2: #1d5b42;
+  --brass: #a67a2e;
+  --bg: #f7f5ef;
+  --card: #fff;
+  --ink: #1d2422;
+  --muted: #5f6b66;
+  --line: #e2dfd5;
+  --input: #8a8f86;
+  --green-bg: #e3f3e7;
+  --green: #1f6b3a;
+  --amber-bg: #fff3d6;
+  --amber: #8a5a00;
+  --red-bg: #fde4e4;
+  --red: #a52a2a;
+  --blue-bg: #e4eefb;
+  --blue: #1f4f8f;
+  --grey-bg: #eceae4;
+  font-family: Inter, "Segoe UI", system-ui, -apple-system, sans-serif;
+  color: var(--ink);
+  background: var(--bg);
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); font-size: 14px; }
+button, input, select, textarea { font: inherit; color: inherit; }
+a { color: var(--blue); }
+:focus-visible { outline: 3px solid var(--brass); outline-offset: 2px; }
+
+.topbar { display: flex; justify-content: space-between; align-items: center; gap: 16px; padding: 14px 24px; background: var(--forest); color: #fff; }
+.topbar strong { display: block; font-size: 16px; }
+.topbar small { opacity: .75; }
+.topbar .right { display: flex; gap: 12px; align-items: center; font-size: 13px; }
+.topbar .btn { color: #fff; border-color: rgba(255,255,255,.4); background: transparent; }
+
+main { max-width: 1400px; margin: 0 auto; padding: 20px 24px 60px; display: grid; gap: 18px; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; }
+.card h2 { margin: 0 0 12px; font-size: 15px; color: var(--forest); }
+.row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+.grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+@media (max-width: 900px) { .grid-2 { grid-template-columns: 1fr; } }
+
+.kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
+.kpi { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; }
+.kpi .v { font-size: 24px; font-weight: 700; color: var(--forest); }
+.kpi .l { font-size: 12px; color: var(--muted); }
+
+.btn { border: 1px solid #9c998f; background: #fff; border-radius: 8px; padding: 8px 12px; cursor: pointer; font-weight: 600; }
+.btn:hover { border-color: var(--forest); }
+.btn.primary { background: var(--forest); border-color: var(--forest); color: #fff; }
+.btn.warn { color: var(--red); }
+.btn.small { padding: 4px 8px; font-size: 12px; }
+.btn:disabled { opacity: .5; cursor: not-allowed; }
+input[type="text"], input[type="email"], input[type="password"], input[type="search"], select {
+  border: 1px solid var(--input); border-radius: 8px; padding: 8px 10px; background: #fff;
+}
+
+.pill { display: inline-block; padding: 2px 9px; border-radius: 999px; font-size: 12px; font-weight: 600; background: var(--grey-bg); white-space: nowrap; }
+.pill.green { background: var(--green-bg); color: var(--green); }
+.pill.amber { background: var(--amber-bg); color: var(--amber); }
+.pill.red { background: var(--red-bg); color: var(--red); }
+.pill.blue { background: var(--blue-bg); color: var(--blue); }
+
+.table-wrap { overflow: auto; max-height: 520px; border: 1px solid var(--line); border-radius: 8px; }
+table { width: 100%; border-collapse: collapse; }
+th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { position: sticky; top: 0; background: #f1efe8; font-size: 11px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); z-index: 1; }
+td.muted, .muted { color: var(--muted); }
+td.wrap { white-space: normal; min-width: 220px; }
+.small { font-size: 12px; }
+.progress { height: 10px; background: var(--grey-bg); border-radius: 999px; overflow: hidden; }
+.progress > div { height: 100%; background: var(--forest); transition: width .4s; }
+.notice { padding: 10px 12px; border-radius: 8px; background: var(--amber-bg); color: var(--amber); }
+.error { padding: 10px 12px; border-radius: 8px; background: var(--red-bg); color: var(--red); }
+
+.login { min-height: 100vh; display: grid; place-items: center; padding: 16px; }
+.login form { width: min(380px, 100%); display: grid; gap: 12px; background: #fff; padding: 28px; border-radius: 12px; border: 1px solid var(--line); }
+.login h1 { margin: 0; font-size: 20px; color: var(--forest); }
+.login label { display: grid; gap: 4px; font-size: 12px; color: var(--muted); }

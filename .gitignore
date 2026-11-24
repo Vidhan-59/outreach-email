@@ -1,0 +1,10 @@
+# Contact data and secrets must never be committed.
+data/
+backups/
+agent-sync.json
+*.xlsx
+__pycache__/
+procurement-agent/node_modules/
+procurement-agent/.next/
+procurement-agent/.env*
+!procurement-agent/.env.example
