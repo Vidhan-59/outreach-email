@@ -272,6 +272,22 @@ class DirectConnectionTest(unittest.TestCase):
         self.assertNotIn(chr(0), _short(ValueError("a" + chr(0) + "b")))
 
 
+class OnlineFoldersTest(unittest.TestCase):
+    def test_lead_run_helpers_use_the_apps_writable_folder(self):
+        """On Vercel only the temp folder is writable: the shared /lead-run helpers (sanctions cache, workbook copy)
+        must use the app's online data folder, not the read-only project folder (Errno 30 on /var/task/data)."""
+        import subprocess
+        import sys
+        code = ("import os; os.environ['OUTREACH_STORAGE'] = 'postgres'; "
+                "from outreach import paths; from outreach.crawler import leadrun; import common, finalize; "
+                "print(common.DATA == paths.DATA, common.CACHE.parent == paths.DATA, "
+                "str(common.MASTER) == str(paths.MASTER))")
+        env = {k: v for k, v in os.environ.items() if k not in ("OUTREACH_DATA", "OUTREACH_XLSX", "LEAD_RUN_DATA")}
+        out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=env,
+                             cwd=str(Path(__file__).resolve().parent.parent))
+        self.assertEqual(out.stdout.strip(), "True True True", out.stderr[-500:])
+
+
 class SimpleSetupTest(CloudCase):
     """Vercel needs only the database and DASHBOARD_PASSWORD: no session secret, no hash."""
 

@@ -77,7 +77,11 @@ ONLINE = _online_env()
 LOCAL_MASTER = DATA / "outreach-master.xlsx"             # the PC's own Excel file (before going online)
 MASTER = Path(os.environ.get("OUTREACH_XLSX") or (DATA / "online-copy" / "outreach-master.xlsx" if ONLINE else LOCAL_MASTER))
 if ONLINE:
-    os.environ["OUTREACH_XLSX"] = str(MASTER)            # the /lead-run helpers read the same copy
+    # The /lead-run helpers (tools/lead_run/common.py) pick their own data folder; online it must be this one: on
+    # Vercel only the temp folder is writable (they cache the sanctions lists there), and they read the same
+    # working copy of the workbook.
+    os.environ["OUTREACH_DATA"] = str(DATA)
+    os.environ["OUTREACH_XLSX"] = str(MASTER)
 RUNS = DATA / "runs"
 LOGS = DATA / "logs"
 # Backups sit beside the data folder; a test workbook (OUTREACH_XLSX) keeps its own. Online, backups are in Neon.
