@@ -1,6 +1,9 @@
 """Runs the lead search inside the app: once a day at the set time (or as soon as the app is running after that
 time, if the PC was off), or when the user clicks "Find leads now". Never two searches at once. Live progress is
-kept here for the dashboard."""
+kept here for the dashboard.
+
+With the data online (Neon), the PC also picks up "Find leads now" requests left by the Vercel dashboard and keeps
+the live status in the database (cloud_search.py)."""
 from __future__ import annotations
 
 import datetime as dt
@@ -8,6 +11,7 @@ import logging
 import threading
 import time
 
+from . import cloud_search, storage
 from .crawler import pipeline
 from .crawler import settings as search_settings
 from .workbook import MasterWorkbook
@@ -16,6 +20,9 @@ log = logging.getLogger(__name__)
 
 STARTUP_GRACE_SECONDS = 90      # after the app starts, wait a little before a catch-up search
 TICK_SECONDS = 30
+# Online: how often the PC looks for a "Find leads now" request from the Vercel dashboard. Not more often: every
+# check wakes the free Neon database, which then stays awake (and uses free compute hours) for 5 minutes.
+REQUEST_CHECK_SECONDS = 600
 
 
 class SearchScheduler:
@@ -28,6 +35,9 @@ class SearchScheduler:
         self._started_at = time.monotonic()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
+        self._done_on: str | None = None              # today's date once today's search is known to have run
+        self._last_request_check = 0.0
+        self._live: cloud_search.LiveStatus | None = None
 
     # ------------------------------------------------------------------ lifecycle
     def start(self) -> None:
@@ -42,8 +52,18 @@ class SearchScheduler:
             try:
                 if self._due():
                     self.run_now(reason="scheduled")
+                elif self._requested_online():
+                    self.run_now(reason="requested from the online dashboard")
             except Exception:  # noqa: BLE001 - the loop must survive anything
                 log.exception("Scheduler tick failed")
+
+    def _requested_online(self) -> bool:
+        if not storage.cloud() or self._running:
+            return False
+        if time.monotonic() - self._last_request_check < REQUEST_CHECK_SECONDS:
+            return False
+        self._last_request_check = time.monotonic()
+        return cloud_search.pending_request(cloud_search.read_status())
 
     # ------------------------------------------------------------------ timing
     @staticmethod
@@ -51,12 +71,17 @@ class SearchScheduler:
         hh, mm = cfg.get("schedule", {}).get("daily_time", "09:30").split(":")
         return dt.time(int(hh), int(mm))
 
-    @staticmethod
-    def _searched_today() -> bool:
-        """True once today's search was tried (by this app) or completed (by any tool, e.g. the command line)."""
-        state = pipeline.load_state()
+    def _searched_today(self) -> bool:
+        """True once today's search was tried (by this app) or completed (by any tool, e.g. the command line).
+        Remembered for the day, so the 30-second tick doesn't re-read the record (online: wake the database)."""
         today = dt.date.today().isoformat()
-        return today in (state.get("last_attempt"), state.get("last_run"))
+        if self._done_on == today:
+            return True
+        state = pipeline.load_state()
+        if today in (state.get("last_attempt"), state.get("last_run")):
+            self._done_on = today
+            return True
+        return False
 
     def _due(self) -> bool:
         cfg = search_settings.load()
@@ -105,6 +130,7 @@ class SearchScheduler:
 
     def _run(self, **options) -> None:
         log.info("Lead search started (%s)", self._progress.get("reason"))
+        self._live = cloud_search.LiveStatus(self._progress.get("reason") or "manual") if storage.cloud() else None
         try:
             pipeline.run(self.store, progress=self._on_progress, **options)
         except pipeline.SearchError as e:
@@ -122,12 +148,16 @@ class SearchScheduler:
             except Exception:  # noqa: BLE001
                 log.exception("Couldn't record the search error")
             finally:
+                if self._live:
+                    self._live.finish()
                 with self._lock:
                     self._running = False
                     self._progress = {}
 
     def _on_progress(self, phase: str, done: int | None, total: int | None) -> None:
         self._progress.update(phase=phase, done=done, total=total)
+        if self._live:
+            self._live.progress(phase, done, total)
 
     # ------------------------------------------------------------------ status for the dashboard
     def status(self) -> dict:

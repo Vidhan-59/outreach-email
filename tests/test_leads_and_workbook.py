@@ -163,7 +163,7 @@ class SchedulerTest(unittest.TestCase):
         for state, searched in [({}, False), ({"last_run": today}, True), ({"last_attempt": today}, True),
                                 ({"last_run": "2000-01-01", "last_attempt": "2000-01-01"}, False)]:
             with self.subTest(state=state), mock.patch.object(scheduler.pipeline, "load_state", return_value=state):
-                self.assertEqual(scheduler.SearchScheduler._searched_today(), searched)
+                self.assertEqual(scheduler.SearchScheduler(None)._searched_today(), searched)
 
 
 if __name__ == "__main__":

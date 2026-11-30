@@ -13,8 +13,9 @@ The app starts by itself, hidden, every time you sign in to Windows. Open **http
 
 ## Online version
 
-The dashboard can also run on Vercel, with the daily 09:30 search on GitHub Actions and the data in Neon.
-See [DEPLOY.md](DEPLOY.md) for the setup steps.
+The dashboard also runs on Vercel, with the data in Neon. The daily 09:30 search still runs on the office PC,
+which saves to the same database. See [DEPLOY.md](DEPLOY.md): push to GitHub, import the repo in Vercel, connect
+the database, set a password.
 
 ## Daily routine
 

@@ -5,10 +5,10 @@
   python -m outreach search [--dry-run] [--cluster C02] [--markets "UK,UAE"] [--per-market 10] [--target 20]
   python -m outreach status              next search, product groups switched on, last result
 
-Online version (Vercel dashboard + GitHub Actions search, data in Neon; see DEPLOY.md):
-  python -m outreach cloud-init [--force]   copy this PC's workbook and search records to Neon (DATABASE_URL)
-  python -m outreach cloud-search           one search inside GitHub Actions (OUTREACH_STORAGE=postgres)
-  python -m outreach hash-password          make DASHBOARD_PASSWORD_HASH for the online login
+Online version (dashboard on Vercel, data in Neon, daily search on this PC; see DEPLOY.md):
+  python -m outreach go-online --database-url "postgresql://..."
+                                         copy this PC's data to Neon and switch the PC app to it
+  python -m outreach hash-password       optional: a hashed login password for Vercel
 """
 from __future__ import annotations
 
@@ -29,11 +29,6 @@ log = logging.getLogger("outreach")
 
 
 def setup_logging(console: bool) -> None:
-    from . import storage
-
-    if storage.cloud():                 # GitHub Actions: console only (the run's log is the record)
-        logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%H:%M:%S")
-        return
     paths.LOGS.mkdir(parents=True, exist_ok=True)
     fmt = logging.Formatter("%(asctime)s %(levelname)-7s %(name)s: %(message)s", "%Y-%m-%d %H:%M:%S")
     root = logging.getLogger()
@@ -58,7 +53,7 @@ def already_running(port: int) -> bool:
 def cmd_serve(args) -> int:
     from .scheduler import SearchScheduler
     from .web.server import App, serve
-    from .workbook import MasterWorkbook
+    from .workbook import open_store
 
     url = f"http://localhost:{args.port}"
     if already_running(args.port):
@@ -66,9 +61,9 @@ def cmd_serve(args) -> int:
         if not args.no_browser:
             webbrowser.open(url)
         return 0
-    store = MasterWorkbook()
+    store = open_store()
     if not store.exists():
-        log.error("Workbook not found: %s (check data-location.txt)", store.path)
+        log.error("Workbook not found: %s (check data-location.txt, or run go-online)", store.path)
         return 1
     try:
         store.upgrade()
@@ -77,7 +72,8 @@ def cmd_serve(args) -> int:
     scheduler = SearchScheduler(store)
     httpd = serve(App(store, scheduler, args.port))
     scheduler.start()
-    log.info("Sheetal Outreach %s running at %s | workbook: %s", __version__, url, store.path)
+    log.info("Sheetal Outreach %s running at %s | workbook: %s", __version__, url,
+             "online (Neon)" if paths.ONLINE else store.path)
     if not args.no_browser:
         threading.Timer(0.8, lambda: webbrowser.open(url)).start()
     try:
@@ -131,40 +127,34 @@ def cmd_status(_args) -> int:
     return 0
 
 
-def cmd_cloud_init(args) -> int:
-    """Copies this PC's workbook and data/runs records to Neon (DATABASE_URL, or database_url in secrets.json)."""
+def cmd_go_online(args) -> int:
+    """Copies this PC's workbook and search records to Neon and switches the PC app to the online data.
+    The local Excel file is left as it was. Undo: remove "database_url" from secrets.json and restart the app."""
     from . import storage
 
-    url = os.environ.get("DATABASE_URL") or _secret("database_url")
-    if not url:
-        log.error("Set DATABASE_URL (the Neon connection string) or add database_url to %s", paths.SECRETS_FILE)
+    url = args.database_url or os.environ.get("DATABASE_URL") or _secret("database_url")
+    if not url or not url.startswith("postgres"):
+        log.error('Give the Neon connection string: python -m outreach go-online --database-url "postgresql://..."')
         return 1
-    if storage.cloud():
-        log.error("Run cloud-init on the PC (without OUTREACH_STORAGE=postgres): it reads the local files.")
+    if not paths.LOCAL_MASTER.exists():
+        log.error("Workbook not found: %s", paths.LOCAL_MASTER)
         return 1
-    if not paths.MASTER.exists():
-        log.error("Workbook not found: %s", paths.MASTER)
+    if already_running(args.port):
+        log.error("Stop the running app first (it would keep using the old data): close it, then run this again.")
         return 1
     store = storage.PgBlobStore(url)
-    result = storage.upload_local_data(store, paths.MASTER, paths.RUNS, force=args.force)
+    result = storage.upload_local_data(store, paths.LOCAL_MASTER, paths.RUNS, force=args.force)
+    store.close()
     log.info("Workbook: %s", result["workbook"])
     log.info("Search records copied: %d", result["records"])
-    store.close()
+    secrets_data = {}
+    if paths.SECRETS_FILE.exists():
+        secrets_data = json.loads(paths.SECRETS_FILE.read_text(encoding="utf-8"))
+    secrets_data["database_url"] = url
+    from .fileutil import write_text_atomic
+    write_text_atomic(paths.SECRETS_FILE, json.dumps(secrets_data, indent=2))
+    log.info("This PC now uses the online data (saved in %s). Start the app again.", paths.SECRETS_FILE)
     return 0
-
-
-def cmd_cloud_search(args) -> int:
-    """One search inside GitHub Actions (records in Neon). The log shows counts only (the repository is public)."""
-    from . import cloud_search, storage
-
-    if not storage.cloud() or not os.environ.get("DATABASE_URL"):
-        log.error("cloud-search needs OUTREACH_STORAGE=postgres and DATABASE_URL (GitHub: repository secrets).")
-        return 1
-    for name in ("outreach.crawler", "outreach.integrations", "outreach.workbook", "outreach.leads"):
-        logging.getLogger(name).setLevel(logging.ERROR)       # their messages name companies and websites
-    logging.getLogger("outreach.cloud_search").setLevel(logging.INFO)
-    return cloud_search.run_in_actions(args.reason, scheduled=args.reason == "schedule", dry_run=args.dry_run,
-                                       target=args.target)
 
 
 def cmd_hash_password(_args) -> int:
@@ -180,7 +170,7 @@ def cmd_hash_password(_args) -> int:
     if getpass.getpass("Type it again: ") != first:
         print("The two passwords differ.")
         return 1
-    print("\nDASHBOARD_PASSWORD_HASH (paste into Vercel > Settings > Environment Variables):\n")
+    print("\nDASHBOARD_PASSWORD_HASH (optional, instead of DASHBOARD_PASSWORD in Vercel):\n")
     print(hash_password(first))
     return 0
 
@@ -206,19 +196,16 @@ def main(argv: list[str] | None = None) -> int:
     q.add_argument("--candidates", help="reuse a saved run file instead of the web search")
     q.add_argument("--dry-run", action="store_true", help="don't write the workbook")
     sub.add_parser("status", help="show the search rotation and settings")
-    c = sub.add_parser("cloud-init", help="copy this PC's workbook and search records to Neon")
-    c.add_argument("--force", action="store_true", help="replace the online workbook (it is kept as a backup)")
-    g = sub.add_parser("cloud-search", help="one search inside GitHub Actions")
-    g.add_argument("--reason", default="manual", help='"schedule" (skips if today\'s search already ran) or "manual"')
-    g.add_argument("--target", type=int)
-    g.add_argument("--dry-run", action="store_true", help="don't write anything")
-    sub.add_parser("hash-password", help="make DASHBOARD_PASSWORD_HASH for the online login")
+    c = sub.add_parser("go-online", help="copy this PC's data to Neon and switch the PC app to it")
+    c.add_argument("--database-url", help="the Neon connection string")
+    c.add_argument("--force", action="store_true", help="replace the online workbook if one is there (kept as a backup)")
+    sub.add_parser("hash-password", help="optional: a hashed login password for Vercel")
     args = ap.parse_args(argv)
     if args.command is None:
         args.command, args.no_browser = "serve", False
     setup_logging(console=True)
-    return {"serve": cmd_serve, "search": cmd_search, "status": cmd_status, "cloud-init": cmd_cloud_init,
-            "cloud-search": cmd_cloud_search, "hash-password": cmd_hash_password}[args.command](args)
+    return {"serve": cmd_serve, "search": cmd_search, "status": cmd_status, "go-online": cmd_go_online,
+            "hash-password": cmd_hash_password}[args.command](args)
 
 
 if __name__ == "__main__":

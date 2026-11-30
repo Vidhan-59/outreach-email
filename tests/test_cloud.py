@@ -217,46 +217,80 @@ class CloudServerTest(CloudCase):
         with mock.patch.dict(os.environ, {"DASHBOARD_PASSWORD_HASH": ""}):
             self.assertEqual(self.call("GET", "/api/data")[0], 503)
 
-    def test_find_leads_now_without_github_token(self):
-        h = self.login()
-        with mock.patch.dict(os.environ, {"GITHUB_DISPATCH_TOKEN": "", "GITHUB_REPO": ""}):
-            status, _, body = self.call("POST", "/api/search/run", {}, headers=h)
-        self.assertEqual(status, 400)
-        self.assertIn("GITHUB_DISPATCH_TOKEN", json.loads(body)["error"])
-
 
 class CloudSearchTest(CloudCase):
-    def test_dispatch_marks_the_search_as_queued(self):
-        ok = mock.Mock(status_code=204)
-        with mock.patch.dict(os.environ, {"GITHUB_DISPATCH_TOKEN": "t", "GITHUB_REPO": "o/r"}), \
-                mock.patch.object(cloud_search.requests, "post", return_value=ok) as post:
-            self.assertTrue(cloud_search.CloudSearch().run_now())
-            self.assertFalse(cloud_search.CloudSearch().run_now())          # already queued
-        self.assertIn("/repos/o/r/actions/workflows/daily-search.yml/dispatches", post.call_args[0][0])
-        self.assertTrue(cloud_search.CloudSearch().status()["running"])
+    def test_find_leads_now_leaves_a_request_for_the_pc(self):
+        search = cloud_search.CloudSearch()
+        self.assertTrue(search.run_now())
+        self.assertFalse(search.run_now())                       # already requested
+        status = search.status()
+        self.assertTrue(status["running"])
+        self.assertIn("office PC", status["progress"]["phase"])
+        self.assertTrue(cloud_search.pending_request(cloud_search.read_status()))
 
-    def test_stale_run_is_not_running(self):
+    def test_old_request_is_dropped(self):
+        old = (dt.datetime.now() - dt.timedelta(hours=3)).isoformat(timespec="seconds")
+        cloud_search.write_status({"requested_by_dashboard": True, "requested": old})
+        self.assertFalse(cloud_search.CloudSearch().status()["running"])
+
+    def test_stale_run_is_reported(self):
         old = (dt.datetime.now() - dt.timedelta(minutes=45)).isoformat(timespec="seconds")
         cloud_search.write_status({"running": True, "heartbeat": old})
         status = cloud_search.CloudSearch().status()
         self.assertFalse(status["running"])
-        self.assertIn("stopped", status["last_error"]["message"])
+        self.assertIn("switched off", status["last_error"]["message"])
 
-    def test_run_in_actions_records_status_and_skips_a_second_scheduled_run(self):
-        summary = {"emails_found": 2, "candidates": 10, "added": 3}
-        with mock.patch("outreach.workbook.CloudWorkbook", return_value=self.store), \
-                mock.patch.object(pipeline, "run", return_value=summary) as run:
-            self.assertEqual(cloud_search.run_in_actions("schedule", scheduled=True), 0)
-            self.assertEqual(cloud_search.run_in_actions("schedule", scheduled=True), 0)
-        self.assertEqual(run.call_count, 1)
-        self.assertFalse(cloud_search.read_status()["running"])
-        self.assertEqual(pipeline.load_state()["last_attempt"], dt.date.today().isoformat())
+    def test_pc_picks_up_the_request_and_reports_progress(self):
+        from outreach import scheduler
+        cloud_search.CloudSearch().run_now()
+        sched = scheduler.SearchScheduler(self.store)
+        seen = []
 
-    def test_failed_run_is_reported(self):
-        with mock.patch("outreach.workbook.CloudWorkbook", return_value=self.store), \
-                mock.patch.object(pipeline, "run", side_effect=pipeline.SearchError("no candidates")):
-            self.assertEqual(cloud_search.run_in_actions("manual", scheduled=False), 1)
-        self.assertEqual(pipeline.load_state()["last_error"]["message"], "no candidates")
+        def fake_run(store, progress, **kw):
+            sched._live._last = 0.0                              # skip the 5-second write throttle
+            progress("Reading company websites (1/2)", 1, 2)
+            seen.append(cloud_search.read_status())
+            return {}
+
+        with mock.patch.object(pipeline, "run", side_effect=fake_run):
+            self.assertTrue(sched._requested_online())
+            self.assertFalse(sched._requested_online())          # checked at most every 10 minutes
+            sched.run_now(reason="requested from the online dashboard")
+            for _ in range(100):
+                if not sched._running:
+                    break
+                threading.Event().wait(0.05)
+        self.assertEqual(seen[0]["phase"], "Reading company websites (1/2)")
+        final = cloud_search.read_status()
+        self.assertFalse(final["running"])
+        self.assertFalse(cloud_search.pending_request(final))
+
+
+class SimpleSetupTest(CloudCase):
+    """Vercel needs only the database and DASHBOARD_PASSWORD: no session secret, no hash."""
+
+    def test_plain_password_and_key_kept_in_the_database(self):
+        with mock.patch.dict(os.environ, {"DASHBOARD_PASSWORD": "office-pass-1", "DASHBOARD_PASSWORD_HASH": "",
+                                          "SESSION_SECRET": ""}):
+            auth._db_secret = None
+            auth.check_config()
+            token = auth.login("office-pass-1", "1.2.3.4")
+            self.assertTrue(auth.valid_token(token))
+            self.assertIsNone(auth.login("wrong", "1.2.3.4"))
+            self.assertIn(auth.SECRET_BLOB, self.blobs.names("auth/"))
+            auth._db_secret = None                               # another Vercel instance: same key
+            self.assertTrue(auth.valid_token(token))
+        auth._db_secret = None
+
+    def test_missing_password_is_a_clear_message(self):
+        with mock.patch.dict(os.environ, {"DASHBOARD_PASSWORD": "", "DASHBOARD_PASSWORD_HASH": ""}):
+            with self.assertRaises(auth.NotConfigured) as e:
+                auth.check_config()
+        self.assertIn("DASHBOARD_PASSWORD", str(e.exception))
+
+    def test_vercel_database_names(self):
+        with mock.patch.dict(os.environ, {"DATABASE_URL": "", "POSTGRES_URL": "postgresql://u:p@h/db"}):
+            self.assertEqual(storage.database_url(), "postgresql://u:p@h/db")
 
 
 class LocalModeUnchangedTest(unittest.TestCase):

@@ -267,7 +267,7 @@ async function findNow() {
     state.search = res;
     state.wasRunning = true;
     renderSearchStatus();
-    toast(state.cloud ? "Search requested: GitHub starts it within a few minutes; new leads appear here in 30–60 minutes"
+    toast(state.cloud ? "Search requested: the office PC starts it within 10 minutes (it must be on); new leads appear here in 30–60 minutes"
       : "Search started: new leads appear here in about 15 minutes");
     clearTimeout(state.pollTimer);
     state.pollTimer = setTimeout(loadSearch, 3000);

@@ -1,9 +1,8 @@
 """Vercel entry point: every /api/* request of the online dashboard (see vercel.json). The page itself is served
 as static files from public/ (copied from outreach/web/static at build time).
 
-Settings (Vercel > Project > Settings > Environment Variables):
-  OUTREACH_STORAGE=postgres, DATABASE_URL, SESSION_SECRET, DASHBOARD_PASSWORD_HASH
-  optional: GITHUB_DISPATCH_TOKEN + GITHUB_REPO ("Find leads now"), AGENT_URL + AGENT_TOKEN (procurement agent)
+Settings: connect the Neon database (Vercel > Storage, which sets DATABASE_URL) and add DASHBOARD_PASSWORD.
+Optional: AGENT_URL + AGENT_TOKEN (procurement agent). The daily search runs on the office PC (DEPLOY.md).
 """
 import os
 import sys

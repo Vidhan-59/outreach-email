@@ -222,7 +222,7 @@ class CloudWorkbook(MasterWorkbook):
     def _sync(self) -> None:
         meta = self._meta()
         if meta is None:
-            raise FileNotFoundError("The workbook is not online yet: run 'python -m outreach cloud-init' on the PC.")
+            raise FileNotFoundError("The workbook is not online yet: run 'python -m outreach go-online' on the office PC.")
         if meta.version != self._version or not self.path.exists():
             blob = self.blobs.get(self.name)
             self._store_copy(blob.data, blob.version, blob.updated)

@@ -30,8 +30,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Callable
 from urllib.parse import parse_qs, urlparse
 
-from .. import APP_ID, __version__, paths
-from ..cloud_search import DispatchError
+from .. import APP_ID, __version__, paths, storage
 from ..crawler import emailfind, pipeline
 from ..crawler import settings as search_settings
 from ..integrations import agent_sync
@@ -127,8 +126,6 @@ def make_handler(app: App | Callable[[], App], cloud: bool = False) -> type[Base
                 self._json(503, {"error": f"The online dashboard is not set up yet: {e}"})
             except auth.LockedOut as e:
                 self._json(429, {"error": str(e)})
-            except DispatchError as e:
-                self._json(400, {"error": str(e)})
             except WorkbookLocked as e:
                 self._json(423, {"error": str(e)})
             except KeyError as e:
@@ -178,7 +175,7 @@ def make_handler(app: App | Callable[[], App], cloud: bool = False) -> type[Base
             columns, rows = app.leads.all()
             self._json(200, {
                 "columns": columns, "rows": rows, "options": app.leads.options(),
-                "file": "Online workbook (Neon)" if cloud else str(app.store.path),
+                "file": "Online workbook (Neon)" if storage.cloud() else str(app.store.path),
                 "modified": app.store.modified().strftime("%d %b %Y, %H:%M"), "cloud": cloud,
                 "today": dt.date.today().isoformat(), "agent": agent_sync.config() is not None,
                 "email_finder": emailfind.overview(rows, search_settings.load()),

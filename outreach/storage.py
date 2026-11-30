@@ -1,8 +1,8 @@
 """Where the app keeps its records.
 
 Local (the PC app, default): the Excel workbook and data/runs/*.json|csv files in the data folder.
-Online (OUTREACH_STORAGE=postgres + DATABASE_URL: the Vercel dashboard and the GitHub Actions search): the same
-files, kept in Neon Postgres as versioned blobs. The workbook is still a real .xlsx (same columns, same rules,
+Online (OUTREACH_STORAGE=postgres + DATABASE_URL: the Vercel dashboard, and the office PC once switched with
+"python -m outreach go-online"): the same files, kept in Neon Postgres as versioned blobs. The workbook is still a real .xlsx (same columns, same rules,
 downloadable from the dashboard); every save is checked against the version it was loaded from, so two writers
 can't overwrite each other, and the previous version is kept as a backup.
 """
@@ -176,11 +176,17 @@ _store = None
 _store_lock = threading.Lock()
 
 
+# Vercel's Neon integration ("Connect Database") sets these; any one is enough.
+URL_NAMES = ("DATABASE_URL", "POSTGRES_URL", "DATABASE_URL_UNPOOLED", "POSTGRES_URL_NON_POOLING")
+
+
 def database_url() -> str:
-    url = os.environ.get("DATABASE_URL", "").strip()
-    if not url:
-        raise RuntimeError("DATABASE_URL is not set (needed when OUTREACH_STORAGE=postgres).")
-    return url
+    for name in URL_NAMES:
+        url = os.environ.get(name, "").strip()
+        if url:
+            return url
+    raise RuntimeError("No database is connected: in Vercel, open Storage and connect the Neon database "
+                       "(or add DATABASE_URL in Settings > Environment Variables).")
 
 
 def blobs():

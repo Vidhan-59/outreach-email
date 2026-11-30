@@ -1,6 +1,9 @@
-"""Login for the online dashboard: one shared password (stored only as a PBKDF2 hash in DASHBOARD_PASSWORD_HASH)
-and a signed session cookie (SESSION_SECRET). Stdlib only. Too many wrong passwords from one address are refused
-for a while."""
+"""Login for the online dashboard: one shared password and a signed session cookie. Stdlib only.
+
+The password is the DASHBOARD_PASSWORD setting in Vercel (or DASHBOARD_PASSWORD_HASH, made with
+"python -m outreach hash-password", if you'd rather not store it as typed). The cookie is signed with
+SESSION_SECRET if set, else with a random key the app creates once and keeps in the database, so nothing else
+needs setting up. Too many wrong passwords from one address are refused for a while."""
 from __future__ import annotations
 
 import base64
@@ -18,6 +21,8 @@ SESSION_DAYS = 30
 ITERATIONS = 310_000
 MAX_FAILURES, FAILURE_WINDOW = 8, 15 * 60          # 8 wrong passwords in 15 minutes -> wait
 FAILURES_FILE = paths.RUNS / "login-failures.json"
+SECRET_BLOB = "auth/session-key"
+_db_secret: bytes | None = None
 
 
 class LockedOut(Exception):
@@ -55,21 +60,44 @@ def verify_password(password: str, stored: str) -> bool:
 
 def _secret() -> bytes:
     secret = os.environ.get("SESSION_SECRET", "")
-    if len(secret) < 32:
-        raise NotConfigured("SESSION_SECRET is missing or shorter than 32 characters.")
-    return secret.encode()
+    if secret:
+        if len(secret) < 32:
+            raise NotConfigured("SESSION_SECRET is shorter than 32 characters (or remove it: the app makes its own).")
+        return secret.encode()
+    return _database_secret()
 
 
-def _password_hash() -> str:
-    stored = os.environ.get("DASHBOARD_PASSWORD_HASH", "")
-    if not stored.startswith("pbkdf2_sha256$"):
-        raise NotConfigured("DASHBOARD_PASSWORD_HASH is missing (create it with: python -m outreach hash-password).")
-    return stored
+def _database_secret() -> bytes:
+    """A random signing key, created once and kept in the database (the first instance to save it wins)."""
+    global _db_secret
+    if _db_secret is None:
+        store = storage.blobs()
+        found = store.get(SECRET_BLOB)
+        if found is None:
+            store.put(SECRET_BLOB, secrets.token_bytes(48), expect=0)
+            found = store.get(SECRET_BLOB)
+        _db_secret = bytes(found.data)
+    return _db_secret
+
+
+def _check_password(password: str) -> bool:
+    stored = os.environ.get("DASHBOARD_PASSWORD_HASH", "").strip()
+    if stored:
+        return verify_password(password, stored)
+    plain = os.environ.get("DASHBOARD_PASSWORD", "")
+    return bool(plain) and hmac.compare_digest(hashlib.sha256(password.encode()).digest(),
+                                               hashlib.sha256(plain.encode()).digest())
 
 
 def check_config() -> None:
-    _secret()
-    _password_hash()
+    if 0 < len(os.environ.get("SESSION_SECRET", "")) < 32:
+        raise NotConfigured("SESSION_SECRET is shorter than 32 characters (or remove it: the app makes its own).")
+    hashed = os.environ.get("DASHBOARD_PASSWORD_HASH", "").strip()
+    if hashed and not hashed.startswith("pbkdf2_sha256$"):
+        raise NotConfigured("DASHBOARD_PASSWORD_HASH is not valid (make it with: python -m outreach hash-password).")
+    if not hashed and len(os.environ.get("DASHBOARD_PASSWORD", "")) < 8:
+        raise NotConfigured("add DASHBOARD_PASSWORD (8+ characters) in Vercel > Settings > Environment Variables, "
+                            "then redeploy.")
 
 
 def make_token(now: float | None = None) -> str:
@@ -130,7 +158,7 @@ def login(password: str, ip: str) -> str | None:
     """A session token for the right password, else None. Raises LockedOut while locked out."""
     if locked_out(ip):
         raise LockedOut("Too many wrong passwords. Try again in 15 minutes.")
-    if verify_password(password or "", _password_hash()):
+    if _check_password(password or ""):
         return make_token()
     record_failure(ip)
     return None
