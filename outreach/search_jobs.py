@@ -249,16 +249,23 @@ class SearchJobs:
 
     # ------------------------------------------------------------------ one step
     def step(self, job_id: str) -> dict:
-        job = self._load()
-        if not job or job["id"] != job_id:
-            raise LeadError("This search is no longer running.")
-        if job["status"] != "running":
-            return self.view(job)
-        if float(job.get("lease_until") or 0) > time.time():
-            raise Busy()
-        job["lease_until"] = time.time() + LEASE_SECONDS
-        job["updated"] = _now()
-        self._save(job)
+        # Claim the step atomically: two pages (or two Vercel instances) can't both run the same step.
+        with storage.local_lock():
+            text, version = storage.read_text_versioned(JOB_FILE)
+            try:
+                job = json.loads(text or "null")
+            except ValueError:
+                job = None
+            if not isinstance(job, dict) or job.get("id") != job_id:
+                raise LeadError("This search is no longer running.")
+            if job["status"] != "running":
+                return self.view(job)
+            if float(job.get("lease_until") or 0) > time.time():
+                raise Busy()
+            job["lease_until"] = time.time() + LEASE_SECONDS
+            job["updated"] = _now()
+            if not storage.write_text_if(JOB_FILE, json.dumps(job, ensure_ascii=False, default=str), version):
+                raise Busy()
         started = time.monotonic()
         try:
             # the shared /lead-run helpers (duplicates, Products tab) read the working copy of the workbook:

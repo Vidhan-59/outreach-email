@@ -49,6 +49,14 @@ XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 PUBLIC_ROUTES = {"/api/health", "/api/login", "/api/session", "/api/logout"}
 
 
+def _short(e, limit: int = 300) -> str:
+    """An error message fit for the page: one line, printable, at most `limit` characters (a message that quotes
+    binary data, like the workbook's bytes, would otherwise fill the screen)."""
+    text = " ".join(str(e).split())
+    text = "".join(ch if ch.isprintable() else "?" for ch in text)
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
 def _where(e: BaseException) -> str:
     """' (at file.py:123 in function)' for the deepest frame of this app's own code, so an error report from the
     online dashboard points at its cause (Vercel's logs aren't always at hand). Only shown to signed-in users."""
@@ -139,18 +147,18 @@ def make_handler(app: App | Callable[[], App], cloud: bool = False) -> type[Base
                         return self._json(401, {"error": "Please log in."})
                 fn()
             except auth.NotConfigured as e:
-                self._json(503, {"error": f"The online dashboard is not set up yet: {e}"})
+                self._json(503, {"error": f"The online dashboard is not set up yet: {_short(e)}"})
             except auth.LockedOut as e:
-                self._json(429, {"error": str(e)})
+                self._json(429, {"error": _short(e)})
             except WorkbookLocked as e:
-                self._json(423, {"error": str(e)})
+                self._json(423, {"error": _short(e)})
             except KeyError as e:
-                self._json(404, {"error": str(e).strip("'\"")})
+                self._json(404, {"error": _short(str(e).strip("'\""))})
             except (LeadError, ValueError, pipeline.SearchError) as e:
-                self._json(400, {"error": str(e)})
+                self._json(400, {"error": _short(e)})
             except Exception as e:  # noqa: BLE001
                 log.exception("Request failed: %s", self.path)
-                self._json(500, {"error": f"{type(e).__name__}: {e}{_where(e)}"})
+                self._json(500, {"error": f"{type(e).__name__}: {_short(e)}{_where(e)}"})
 
         # ---------------------------------------------------------------- routes
         def do_GET(self):  # noqa: N802

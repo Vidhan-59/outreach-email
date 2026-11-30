@@ -247,6 +247,31 @@ class WsgiEntryTest(CloudCase):
         self.assertNotIn("Connection", headers)                   # no hop-by-hop headers in a WSGI response
 
 
+class DirectConnectionTest(unittest.TestCase):
+    """Neon's pooler mixed up concurrent queries' answers (pg8000 sends a query in several round trips)."""
+
+    def test_pooled_address_becomes_direct(self):
+        pooled = "postgresql://u:p@ep-cool-1234-pooler.ap-southeast-1.aws.neon.tech/neondb?sslmode=require"
+        self.assertEqual(storage.direct_url(pooled),
+                         "postgresql://u:p@ep-cool-1234.ap-southeast-1.aws.neon.tech/neondb?sslmode=require")
+        self.assertEqual(storage.direct_url("postgresql://u:p@db.example/x"), "postgresql://u:p@db.example/x")
+        self.assertNotIn("-pooler", storage.PgBlobStore(pooled).url)
+
+    def test_unexpected_answer_is_refused_and_the_connection_dropped(self):
+        st = storage.PgBlobStore("postgresql://u:p@db.example/x")
+        conn = mock.Mock()
+        conn.run.return_value = [[b"PK", 3]]             # someone else's answer: bytes where an int belongs
+        st._conn, st._ready = conn, True
+        with self.assertRaises(storage.StoreError):
+            st.meta("outreach-master.xlsx")
+        self.assertIsNone(st._conn)
+
+    def test_unexpected_answer_never_reaches_the_page_in_full(self):
+        from outreach.web.server import _short
+        self.assertLessEqual(len(_short(ValueError("x" * 5000))), 300)
+        self.assertNotIn(chr(0), _short(ValueError("a" + chr(0) + "b")))
+
+
 class SimpleSetupTest(CloudCase):
     """Vercel needs only the database and DASHBOARD_PASSWORD: no session secret, no hash."""
 

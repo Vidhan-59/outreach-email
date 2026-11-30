@@ -76,6 +76,8 @@ function fmtWhen(isoDateTime) {
 }
 
 function toast(msg, { error = false, action = null, ms } = {}) {
+  msg = String(msg ?? "");
+  if (msg.length > 300) msg = msg.slice(0, 299) + "…";       // never a screen-filling message
   const t = $("#toast");
   t.innerHTML = `<span>${esc(msg)}</span>` + (action ? `<button type="button">${esc(action.label)}</button>` : "");
   if (action) t.querySelector("button").onclick = () => { t.className = "toast"; action.fn(); };
