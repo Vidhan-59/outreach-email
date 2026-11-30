@@ -4,6 +4,8 @@ Claude only proposes companies and the pages it saw. Every email it mentions is 
 keeps an address only if it really appears on the company's own site. Uses WebSearch and WebFetch, nothing paid:
 ANTHROPIC_API_KEY is removed from the environment so the run can never fall back to pay-per-use API billing.
 """
+from __future__ import annotations
+
 import glob
 import json
 import logging
@@ -53,6 +55,38 @@ Return ONLY a JSON array (no other text), one object per company:
  "business_email": "", "email_source_url": "", "phone": "", "opening_line": ""}}"""
 
 
+class ClaudeNotFound(RuntimeError):
+    pass
+
+
+def run_claude(prompt: str, timeout_min: float, prefix: str) -> tuple[dict | None, str]:
+    """Runs headless Claude Code with web search only. Returns (its JSON reply, "") or (None, why it failed).
+
+    ANTHROPIC_API_KEY / AUTH_TOKEN are removed so the run can never fall back to pay-per-use API billing."""
+    env = {k: v for k, v in os.environ.items() if k not in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")}
+    try:
+        cmd = [claude_bin(), "-p", "--output-format", "json", "--no-session-persistence",
+               "--allowedTools", "WebSearch", "WebFetch"]
+        with tempfile.TemporaryDirectory(prefix=prefix) as cwd:
+            proc = subprocess.run(cmd, input=prompt, capture_output=True, text=True, encoding="utf-8",
+                                  errors="replace", cwd=cwd, env=env, timeout=timeout_min * 60,
+                                  creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0)
+    except subprocess.TimeoutExpired:
+        return None, "timed out"
+    except (ClaudeNotFound, OSError) as e:
+        return None, f"Claude Code could not start: {e}"
+    try:
+        out = json.loads(proc.stdout or "")
+    except json.JSONDecodeError:
+        log.warning("Claude returned no JSON (exit %s): %s", proc.returncode, (proc.stderr or "").strip()[:300])
+        return None, "Claude returned no usable answer (is Claude Code signed in?)"
+    if not isinstance(out, dict):
+        return None, "Claude returned an unexpected answer"
+    if out.get("is_error"):
+        return None, str(out.get("result"))[:300]
+    return out, ""
+
+
 def claude_bin():
     """The Claude Code CLI: CLAUDE_BIN, PATH, the standalone install, or the newest VS Code extension copy."""
     if os.environ.get("CLAUDE_BIN"):
@@ -72,7 +106,7 @@ def claude_bin():
 
     if copies:
         return max(copies, key=version)
-    raise SystemExit("Claude Code CLI not found. Set CLAUDE_BIN to the path of claude.exe.")
+    raise ClaudeNotFound("Claude Code CLI not found. Set CLAUDE_BIN to the path of claude.exe.")
 
 
 def extract_json_array(text):
@@ -96,26 +130,11 @@ def discover(cluster: dict, product_names: list[str], market: str, known_names: 
         search_hints="; ".join(h.replace("<country>", market) for h in cluster.get("search_hints", [])),
         known="; ".join(known_names) or "(none)", searches=max(8, n),
     )
-    env = {k: v for k, v in os.environ.items() if k not in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")}
-    cmd = [claude_bin(), "-p", "--output-format", "json", "--no-session-persistence",
-           "--allowedTools", "WebSearch", "WebFetch"]
-    with tempfile.TemporaryDirectory(prefix="lead-daily-") as cwd:
-        try:
-            proc = subprocess.run(cmd, input=prompt, capture_output=True, text=True, encoding="utf-8",
-                                  cwd=cwd, env=env, timeout=timeout_min * 60,
-                                  creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0)
-        except subprocess.TimeoutExpired:
-            log.warning("Discovery for %s timed out after %s min", market, timeout_min)
-            return [], {"error": "timed out"}
-    try:
-        out = json.loads(proc.stdout)
-    except json.JSONDecodeError:
-        log.warning("Discovery for %s returned no JSON (exit %s): %s", market, proc.returncode, proc.stderr.strip()[:300])
-        return [], {"error": "Claude returned no usable answer (is Claude Code signed in?)"}
-    if out.get("is_error"):
-        log.warning("Discovery for %s failed: %s", market, str(out.get("result"))[:300])
-        return [], {"error": str(out.get("result"))[:300]}
-    leads = extract_json_array(out.get("result") or "")
+    out, error = run_claude(prompt, timeout_min, "lead-daily-")
+    if error:
+        log.warning("Discovery for %s failed: %s", market, error)
+        return [], {"error": error}
+    leads = extract_json_array(str(out.get("result") or ""))
     for lead in leads:
         lead.setdefault("country", market)
     meta = {"turns": out.get("num_turns"), "duration_s": round((out.get("duration_ms") or 0) / 1000)}

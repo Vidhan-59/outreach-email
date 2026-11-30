@@ -48,12 +48,19 @@ class Hunter:
             raise HunterError("Hunter refused the API key")
         if r.status_code >= 400:
             raise HunterError(f"Hunter error {r.status_code}")
-        return r.json().get("data") or {}
+        try:
+            data = r.json().get("data")
+        except (ValueError, AttributeError):
+            raise HunterError("Hunter sent an unreadable reply") from None
+        return data if isinstance(data, dict) else {}
 
     def searches_left(self) -> int:
         """Domain searches left on the account this month (no credit used)."""
         s = (self._get("account").get("requests") or {}).get("searches") or {}
-        return int(s.get("available", 0)) - int(s.get("used", 0))
+        try:
+            return int(s.get("available") or 0) - int(s.get("used") or 0)
+        except (TypeError, ValueError):
+            raise HunterError("Hunter account reply without a search count") from None
 
     def domain_search(self, domain: str, limit: int = 10) -> list[dict]:
         """[{email, type, confidence, sources:[uri], verification}] Hunter has seen published for this domain."""
@@ -62,7 +69,8 @@ class Hunter:
         for e in data.get("emails") or []:
             if not e.get("value"):
                 continue
-            out.append({"email": e["value"].lower(), "type": e.get("type"), "confidence": e.get("confidence") or 0,
+            out.append({"email": str(e["value"]).strip().lower(), "type": e.get("type"),
+                        "confidence": e.get("confidence") or 0,
                         "sources": [s.get("uri") for s in e.get("sources") or [] if s.get("uri") and not s.get("removed")],
                         "verification": (e.get("verification") or {}).get("status")})
         return out

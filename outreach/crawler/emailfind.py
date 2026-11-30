@@ -17,10 +17,6 @@ from __future__ import annotations
 import datetime as dt
 import json
 import logging
-import os
-import subprocess
-import sys
-import tempfile
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from typing import Callable, Optional
@@ -103,8 +99,11 @@ def queue(rows: list[dict], conf: dict, state: dict, today: dt.date) -> list[dic
         tried = state["leads"].get(lead.get("ID"), {})
         if tried.get("tries", 0) >= conf["max_tries"]:
             continue
-        last = tried.get("last")
-        if last and (today - dt.date.fromisoformat(last)).days < conf["retry_days"]:
+        try:
+            last = dt.date.fromisoformat(str(tried["last"])) if tried.get("last") else None
+        except ValueError:                        # hand-edited state file: treat as never tried
+            last = None
+        if last and (today - last).days < conf["retry_days"]:
             continue
         out.append(lead)
     def fit(r: dict) -> float:
@@ -142,26 +141,12 @@ def _pick(site: dict, lead: dict) -> tuple[int, str, str, list] | None:
 def _web_search(batch: list[dict], conf: dict) -> list[dict]:
     """One headless Claude Code run for a batch of companies. Returns [{website, email, page_url}] (unverified)."""
     companies = "\n".join(f"- {r['Company']} | {r['Website']} | {r.get('Country') or ''}" for r in batch)
-    env = {k: v for k, v in os.environ.items() if k not in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")}
-    cmd = [discover.claude_bin(), "-p", "--output-format", "json", "--no-session-persistence",
-           "--allowedTools", "WebSearch", "WebFetch"]
-    with tempfile.TemporaryDirectory(prefix="email-find-") as cwd:
-        try:
-            proc = subprocess.run(cmd, input=WEB_BRIEF.format(companies=companies), capture_output=True, text=True,
-                                  encoding="utf-8", cwd=cwd, env=env, timeout=conf["web_search_timeout_minutes"] * 60,
-                                  creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0)
-        except subprocess.TimeoutExpired:
-            log.warning("Email web search timed out")
-            return []
-    try:
-        out = json.loads(proc.stdout)
-    except json.JSONDecodeError:
-        log.warning("Email web search returned no JSON (exit %s)", proc.returncode)
+    out, error = discover.run_claude(WEB_BRIEF.format(companies=companies), conf["web_search_timeout_minutes"],
+                                     "email-find-")
+    if error:                                     # the website and Hunter steps still run
+        log.warning("Email web search skipped: %s", error)
         return []
-    if out.get("is_error"):
-        log.warning("Email web search failed: %s", str(out.get("result"))[:200])
-        return []
-    return discover.extract_json_array(out.get("result") or "")
+    return discover.extract_json_array(str(out.get("result") or ""))
 
 
 def _hunter_pick(found: list[dict], root: str, min_confidence: int) -> tuple[int, str, str, list] | None:
@@ -232,7 +217,7 @@ def find(store: MasterWorkbook, rows: list[dict], cfg: dict, *, limit: int, dry_
         answers = _web_search([r["lead"] for r in batch], conf)
         by_site = {domain(r["lead"]["Website"]): r for r in batch}
         for a in answers:
-            r = by_site.get(domain(a.get("website")))
+            r = by_site.get(domain(str(a.get("website") or "")))
             page = str(a.get("page_url") or "")
             if not r or r["pick"] or not page.startswith("http"):
                 continue
@@ -256,14 +241,16 @@ def find(store: MasterWorkbook, rows: list[dict], cfg: dict, *, limit: int, dry_
             budget = 0
         for r in rest[: max(0, min(budget, still_needed))]:
             say("Checking Hunter for companies whose site shows no email", None, None)
+            # the domain the company was found with (shop.acme.com -> acme.com), not where it redirects to
+            root = crawl.registrable(domain(r["lead"]["Website"]))
             try:
-                found = client.domain_search(domain(r["lead"]["Website"]))
+                found = client.domain_search(root)
             except hunter_api.HunterError as e:
                 log.warning("Hunter stopped: %s", e)
                 break
             state["hunter"]["used"] += 1
             summary["hunter_used"] += 1
-            root = r["site"].get("root") or crawl.registrable(domain(r["lead"]["Website"]))
+            save_state(state)                     # credits spent are counted even if the run stops later
             if pick := _hunter_pick(found, root, hconf["min_confidence"]):
                 r.update(pick=pick, via="Hunter")
 
@@ -276,7 +263,8 @@ def find(store: MasterWorkbook, rows: list[dict], cfg: dict, *, limit: int, dry_
     if found and not dry_run:
         say(f"Adding {len(found)} found emails to the workbook", None, None)
         try:
-            store.edit(lambda wb: _write(wb, found, today))
+            written_ids = store.edit(lambda wb: _write(wb, found, today))
+            found = [f for f in found if f["lead"]["ID"] in written_ids]
         except WorkbookLocked:
             log.warning("Workbook open in Excel: %d found emails kept and added on the next run", len(found))
             summary["error"] = "The workbook was open in Excel; found emails will be added on the next search."
@@ -308,20 +296,23 @@ def _write_pending(store: MasterWorkbook, state: dict, today: dt.date) -> list[d
         return []
     found = [{"lead": p["lead"], "pick": tuple(p["pick"]), "via": p["via"]} for p in pending]
     try:
-        store.edit(lambda wb: _write(wb, found, today))
+        written_ids = store.edit(lambda wb: _write(wb, found, today))
     except WorkbookLocked:
         return []
+    found = [f for f in found if f["lead"]["ID"] in written_ids]
     state["pending"] = []
     save_state(state)
     return [{"id": f["lead"]["ID"], "company": f["lead"]["Company"], "email": f["pick"][1], "via": f["via"]} for f in found]
 
 
-def _write(wb, found: list[dict], today: dt.date) -> None:
+def _write(wb, found: list[dict], today: dt.date) -> set:
+    """Writes the found emails; returns the IDs really written (a row deleted or given an email meanwhile is not)."""
     from ..workbook import ensure_schema
     ensure_schema(wb)
     ws = wb[SHEET]
     col = headers(ws)
     row_of = {ws.cell(r, col["ID"]).value: r for r in range(2, ws.max_row + 1) if ws.cell(r, col["ID"]).value}
+    written = set()
     for f in found:
         lead = f["lead"]
         r = row_of.get(lead["ID"])
@@ -349,3 +340,5 @@ def _write(wb, found: list[dict], today: dt.date) -> None:
             old = ws.cell(r, col["Notes"]).value
             ws.cell(r, col["Notes"]).value = f"{old} {note}" if old else note
         log_activity(wb, lead["ID"], lead.get("Company"), "Email found", f"{email} · via {f['via']} · {page}")
+        written.add(lead["ID"])
+    return written

@@ -12,7 +12,7 @@ import time
 import urllib.request
 
 sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parent))
-from common import RUNS, country_info, find_cluster  # noqa: E402
+from common import BOT_UA, RUNS, country_info, find_cluster  # noqa: E402
 
 API = "https://comtradeapi.un.org/public/v1/preview/C/A/HS?reporterCode=&period={y}&partnerCode={p}&cmdCode={c}&flowCode=M"
 YEARS = ["2021", "2023", "2024"]
@@ -23,7 +23,7 @@ def get(url):
     err = None
     for i in range(4):
         try:
-            req = urllib.request.Request(url, headers={"User-Agent": "lead-run/1.0"})
+            req = urllib.request.Request(url, headers={"User-Agent": BOT_UA})
             with urllib.request.urlopen(req, timeout=60) as r:
                 return json.loads(r.read())
         except Exception as e:  # noqa: BLE001

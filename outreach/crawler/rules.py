@@ -77,12 +77,19 @@ def has_mx(dom: str) -> bool:
     try:
         out = subprocess.run(["nslookup", "-type=mx", dom], capture_output=True, text=True, timeout=30,
                              creationflags=flags).stdout
-        ok = "mail exchanger" in out.lower()
+        ok = mail_exchangers_ok(out)
     except (OSError, subprocess.SubprocessError):
         ok = False
     with _mx_lock:
         _mx_cache[dom] = (ok, time.monotonic())
     return ok
+
+
+def mail_exchangers_ok(nslookup_output: str) -> bool:
+    """True when nslookup lists a real mail server. A "null MX" (exchanger "." / "(root)", RFC 7505) is a domain
+    saying it accepts no email at all."""
+    hosts = re.findall(r"mail exchanger\s*=\s*(\S+)", nslookup_output, re.I)
+    return any(h.strip().rstrip(".").lower() not in ("", "(root)") for h in hosts)
 
 
 def registrable(host: str) -> str:

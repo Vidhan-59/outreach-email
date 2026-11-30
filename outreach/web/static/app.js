@@ -647,41 +647,87 @@ function productList(lead) {
 }
 function countryLine(lead) {
   const c = lead.Country;
-  if (c === "United States") return "\n• For US buyers we can discuss the per-lot test reports you need before you commit.";
+  if (c === "United States") return "For US buyers, we can discuss the per-lot test reports you need before you commit.";
   if (["United Arab Emirates", "Saudi Arabia", "Qatar", "Oman", "Kuwait", "Bahrain", "Malaysia", "Indonesia"].includes(c))
-    return "\n• If you need Halal documentation, tell us and we will confirm what is available for your product.";
+    return "If you need Halal documentation, please tell us and we will confirm what is available for your product.";
   return "";
 }
 
+/** The named contact, only when the email address is that person's own (from "Contact: Jane Doe, Buyer." in Notes). */
+function contactName(lead) {
+  if (lead["Email type"] !== "Named person") return "";
+  const m = String(lead.Notes || "").match(/Contact:\s*([^,.;]{3,60})/);
+  return m ? m[1].trim() : "";
+}
+
+/** The company-specific opening line written by the daily search. Older leads keep internal notes in "Pitch notes"
+ *  (e.g. "don't claim organic"), which must never be sent, so only the crawler's own lines are used. */
+function personalLine(lead) {
+  const pitch = String(lead["Pitch notes"] || "").trim();
+  if (lead["Lead source"] !== "Daily crawler" || !pitch || /^We supply /.test(pitch)) return "";
+  return /[.!?]$/.test(pitch) ? pitch : pitch + ".";
+}
+
+const longDate = (iso) => (iso ? new Date(String(iso).slice(0, 10) + "T00:00:00").toLocaleDateString("en-GB", { day: "numeric", month: "long" }) : "");
+
+/** Professional plain-text emails: first email, two follow-ups (same thread), or the POPIA consent request. */
 function template(lead, stepNo, senderKey) {
   const s = SENDERS[senderKey];
+  const company = lead.Company;
   const p1 = firstProduct(lead);
-  const link = lead["Product link 1"] || `https://${COMPANY.site}`;
-  const europe = EUROPE.includes(lead.Region);
-  const found = europe ? `I found ${lead.Company}'s contact address on your website and am writing because ` : "I'm writing because ";
-  const signature = `Best regards,\n${s.name}\nSheetal Aromatics, supplier & exporter since 2005\n${s.phone} (phone/WhatsApp) · ${COMPANY.email}\n${COMPANY.site}\n${COMPANY.address}`;
-  const optOut = `\n\nIf you'd rather not hear from us, just reply "unsubscribe" and we won't email you again.`;
+  const products = productList(lead);
+  const link = safeUrl(lead["Product link 1"]) || `https://${COMPANY.site}`;
+  const name = contactName(lead);
+  const greeting = `Dear ${name || `${company} Team`},`;
+  // EU/UK (GDPR, PECR): say where the address came from.
+  const owner = /s$/i.test(company) ? `${company}'` : `${company}'s`;
+  const source = EUROPE.includes(lead.Region) ? `I came across ${owner} contact details on your website. ` : "";
+  const personal = personalLine(lead);
+  const why = personal
+    ? `${source}${personal}`
+    : `${source}Having looked at ${owner} range, I believe ${products} could be relevant to your sourcing.`;
+  // How we work with new buyers, without repeating what the opening line already said.
+  const terms = [
+    [/specification/i, "We quote against your own specification (grade, purity and packing)."],
+    [/\bCOA\b|\bSDS\b/i, "COA and SDS are provided with every offer; other documents are confirmed per order."],
+    [null, "We usually start with a sample, then a trial lot, before regular supply on EXW, FOB or CIF terms."],
+  ].filter(([said]) => !(said && said.test(personal))).map(([, line]) => line).concat(countryLine(lead) || []);
+  const howWeWork = terms.length > 1
+    ? `When we start working with a new buyer:${terms.map((t) => `\n• ${t}`).join("")}`
+    : terms.join(" ");
+  // The search's own opening line often already says "supplier and exporter from India since 2005": don't repeat it.
+  const intro = /since 2005/i.test(personal)
+    ? `My name is ${s.name}, and I am writing from Sheetal Aromatics in Ahmedabad, India.`
+    : `My name is ${s.name}, and I am writing from Sheetal Aromatics, a supplier and exporter of raw materials based in Ahmedabad, India. We have served buyers in more than five countries since 2005.`;
+  const signature = [
+    "Kind regards,", "", s.name, "Sheetal Aromatics", `Phone / WhatsApp: ${s.phone}`,
+    `Email: ${COMPANY.email}  |  Web: ${COMPANY.site}`, COMPANY.address, "Importer Exporter Code (IEC): 0805014608",
+  ].join("\n");
+  const optOut = `\n\nIf you would prefer not to receive further emails from us, simply reply "unsubscribe" and we will remove your address.`;
+  const subject = `${p1} for ${company}: specification sheet and samples`;
+
   if (consentOnly(lead)) {
     return {
-      subject: `May we send you ${p1} supply details?`,
-      body: `Hello ${lead.Company} team,\n\nI'm ${s.name} from Sheetal Aromatics, a supplier and exporter of raw materials in Ahmedabad, India. ${found}your range looks like a fit for ${productList(lead)}.\n\nBefore sending any offers, may we email you specifications and availability for ${p1}? A simple "yes" is enough; if we don't hear back, we won't write again.\n\n${signature}`,
+      subject: `Permission to send ${p1} information to ${company}`,
+      body: `${greeting}\n\n${intro}\n\n${why}\n\nBefore sending any commercial information, I would like to ask your permission: may we email you specifications and availability for ${p1}?\n\nA one-word reply ("yes") is enough. If we do not hear from you, we will not contact you again.\n\nThank you for your time.\n\n${signature}`,
     };
   }
   if (stepNo === 1) {
     return {
-      subject: `${p1} supply from India: specs and samples for ${lead.Company}`,
-      body: `Hello ${lead.Company} team,\n\nI'm ${s.name} from Sheetal Aromatics in Ahmedabad, India. We have supplied raw materials since 2005 and export to buyers in 5+ countries (Importer Exporter Code 0805014608). ${found}your range looks like a fit for ${productList(lead)}.\n\nHow we work with new buyers:\n• We quote against your own specification (grade, purity, packing).\n• COA and SDS are provided; other documents are confirmed per order.\n• Sample first, then a trial lot, then regular orders, on EXW, FOB or CIF terms.${countryLine(lead)}\n\nWould a specification sheet and a sample of ${p1} be useful? If so, tell me the grade and the approximate quantity you buy, and I'll come back with availability.\n\nProduct details: ${link}\n\n${signature}${optOut}`,
+      subject,
+      body: `${greeting}\n\n${intro}\n\n${why}\n\n${howWeWork}\n\nWould a specification sheet and a sample of ${p1} be useful? If so, please let me know the grade and the approximate quantity you require, and I will come back to you with availability and a quotation.\n\nProduct details: ${link}\n\nThank you for your time. I look forward to hearing from you.\n\n${signature}${optOut}`,
     };
   }
+  const sentOn = longDate(lead["Last sent"]);
   if (stepNo === 2) {
     return {
-      subject: `Re: ${p1} supply from India: specs and samples for ${lead.Company}`,
-      body: `Hello again,\n\nFollowing up on my note about ${p1}. If you are reviewing suppliers this quarter, I can send our specification sheet and arrange a sample against your requirements, so you can compare it with your current material.\n\nIs there someone in purchasing or product development I should speak to instead?\n\n${signature}${optOut}`,
+      subject: `Re: ${subject}`,
+      body: `${greeting}\n\nI hope you are well. I am following up on my email${sentOn ? ` of ${sentOn}` : ""} about ${p1} for ${company}.\n\nIf you are reviewing suppliers at the moment, I would be glad to send our specification sheet and arrange a sample against your requirements, so that you can compare it directly with your current material.\n\nIf this is handled by a colleague in purchasing or product development, I would be grateful if you could point me to the right person.\n\n${signature}${optOut}`,
     };
   }
   return {
-    subject: `Re: ${p1} supply from India: specs and samples for ${lead.Company}`,
-    body: `Hello,\n\nI won't keep filling your inbox, so this is my last note for now. If ${p1} or ${productList(lead)} come up on your sourcing list later, just reply to this email and we'll pick it up from there.\n\nThank you for your time.\n\n${signature}${optOut}`,
+    subject: `Re: ${subject}`,
+    body: `${greeting}\n\nI appreciate that you receive many supplier enquiries, so this will be my last email on this subject.\n\nShould ${products} come up in your sourcing plans in the future, simply reply to this email and I will send specifications and samples promptly.\n\nThank you for your time and consideration.\n\n${signature}${optOut}`,
   };
 }
 

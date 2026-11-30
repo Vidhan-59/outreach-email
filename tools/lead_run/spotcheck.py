@@ -11,9 +11,11 @@ import json
 import random
 import urllib.request
 
+from common import BOT_UA
+
 
 def fetch(url):
-    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (lead-run spot check)"})
+    req = urllib.request.Request(url, headers={"User-Agent": BOT_UA})
     with urllib.request.urlopen(req, timeout=40) as r:
         text = r.read().decode("utf-8", "replace")
     return html.unescape(text).lower().replace("[at]", "@").replace("(at)", "@")

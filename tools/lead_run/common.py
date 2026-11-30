@@ -9,6 +9,8 @@ from openpyxl import load_workbook
 
 ROOT = Path(__file__).resolve().parents[2]          # outreach-dashboard/
 TOOLS = Path(__file__).resolve().parent
+# The same honest identity as the app's crawler (outreach/crawler/crawl.py): who is fetching and how to reach us.
+BOT_UA = "Mozilla/5.0 (compatible; SheetalAromaticsLeadBot/1.0; +https://www.sheetalaromatics.com; info@sheetalaromatics.com)"
 
 
 def _data_dir():

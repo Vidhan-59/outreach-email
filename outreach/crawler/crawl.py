@@ -4,13 +4,15 @@ Rules it keeps (light on every site):
   - identifies itself honestly (User-Agent with Sheetal's site and contact address)
   - robots.txt is read only when config "respect_robots" is true (off by default: the crawler visits a few public
     pages per company, like a person reading the contact page)
-  - one request at a time per site, with a delay; at most a handful of pages and a time budget per site
+  - one request at a time per site, with a delay; at most a handful of pages, a request cap and a time budget per
+    site (the budget also covers slow downloads)
   - backs off at once when a site pushes back (403/429/503): that site is left alone for this run, never retried
-    with a disguised identity
+    with a disguised identity or another scheme
   - stays on the company's own domain; never logs in, never submits forms
   - an email counts only if it appears on a page this crawler fetched (so nothing is guessed or invented)
 """
 import html
+import logging
 import re
 import time
 import urllib.robotparser
@@ -19,8 +21,14 @@ from urllib.parse import unquote, urljoin, urlparse
 import requests
 from bs4 import BeautifulSoup
 
+log = logging.getLogger(__name__)
+
 # Standard bot format (like Googlebot's): honest about who is crawling. Sites that refuse bots are skipped, not tricked.
-UA = "Mozilla/5.0 (compatible; SheetalAromaticsLeadBot/1.0; +https://www.sheetalaromatics.com; info@sheetalaromatics.com)"
+# BOT_NAME is the token robots.txt rules are written for ("User-agent: SheetalAromaticsLeadBot").
+BOT_NAME = "SheetalAromaticsLeadBot"
+UA = f"Mozilla/5.0 (compatible; {BOT_NAME}/1.0; +https://www.sheetalaromatics.com; info@sheetalaromatics.com)"
+# Addresses inside scripts and JSON are often escaped: "\u003einfo@acme.com" is ">info@acme.com", not "u003einfo@".
+JS_ESCAPE = re.compile(r"\\(?:u00([0-9a-fA-F]{2})|x([0-9a-fA-F]{2}))")
 EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,24}")
 OBFUSCATION = [(re.compile(r"\s*[\[\(\{]\s*(?:at|@)\s*[\]\)\}]\s*", re.I), "@"),
                (re.compile(r"\s*[\[\(\{]\s*(?:dot|\.)\s*[\]\)\}]\s*", re.I), ".")]
@@ -50,8 +58,24 @@ def registrable(host):
 
 
 def same_site(url, root):
-    host = (urlparse(url).hostname or "").lower()
-    return host == root or host.endswith("." + root)
+    try:
+        host = (urlparse(url).hostname or "").lower()
+    except ValueError:                                   # malformed URL (bad port, broken IPv6...)
+        return False
+    return bool(root) and (host == root or host.endswith("." + root))
+
+
+def page_key(url):
+    """One key per page: http/https, www., case of the host and a trailing slash don't make a new page."""
+    u = urlparse(url)
+    host = re.sub(r"^www\d?\.", "", (u.hostname or "").lower())
+    return f"{host}{u.path.rstrip('/') or '/'}{'?' + u.query if u.query else ''}"
+
+
+def link_label(href, text):
+    """What a link is about: its path, query and text. Not the host: on contactlens.com every link says "contact"."""
+    u = urlparse(href)
+    return f"{u.path} {u.query} {text}"
 
 
 def decode_cfemail(hexstr):
@@ -69,7 +93,7 @@ def emails_in(raw_html, soup):
         found.add(html.unescape(addr))
     for el in soup.select("[data-cfemail]"):
         found.add(decode_cfemail(el.get("data-cfemail", "")))
-    text = html.unescape(raw_html)
+    text = JS_ESCAPE.sub(lambda m: chr(int(m.group(1) or m.group(2), 16)), html.unescape(raw_html))
     for pattern, repl in OBFUSCATION:
         text = pattern.sub(repl, text)
     found.update(EMAIL_RE.findall(text))
@@ -83,27 +107,38 @@ def emails_in(raw_html, soup):
     return out
 
 
+def _empty_result():
+    return {"ok": False, "root": "", "pages": [], "emails": {}, "text": "", "error": ""}
+
+
 class Crawler:
     def __init__(self, cfg):
         self.cfg = cfg
         self.session = requests.Session()
-        self.session.headers.update({"User-Agent": UA, "Accept": "text/html,application/xhtml+xml",
+        # */* last: some servers answer 406 to a client that only accepts HTML
+        self.session.headers.update({"User-Agent": UA, "Accept": "text/html,application/xhtml+xml;q=0.9,*/*;q=0.5",
                                      "Accept-Language": "en;q=0.9,*;q=0.5"})
+        self.pushback = None
+        self.requests_made = 0
+        self.deadline = float("inf")
 
     PUSHBACK = {403, 429, 503}
 
     def _get(self, url):
+        self.requests_made += 1
         r = self.session.get(url, timeout=self.cfg["timeout_seconds"], stream=True, allow_redirects=True)
-        ctype = r.headers.get("Content-Type", "")
+        ctype = r.headers.get("Content-Type", "").lower()
         if r.status_code in self.PUSHBACK:
             self.pushback = r.status_code               # the site is refusing or overloaded: stop visiting it
-        if r.status_code >= 400 or ("html" not in ctype and "text" not in ctype):
+        # No Content-Type at all is common on small sites: read it and let the parser decide.
+        if r.status_code >= 400 or (ctype and "html" not in ctype and "text" not in ctype):
             r.close()
             return None, r.url
         body = b""
         for chunk in r.iter_content(65536):
             body += chunk
-            if len(body) > self.cfg["max_bytes"]:
+            # the read timeout is per chunk, so a server that trickles bytes is cut off by the site's time budget
+            if len(body) > self.cfg["max_bytes"] or time.monotonic() > self.deadline:
                 break
         r.close()
         # Header charset if given, else the page's own <meta charset>, else UTF-8 (the web's default today).
@@ -129,21 +164,43 @@ class Crawler:
         return rp
 
     def crawl(self, website, hint_urls=()):
-        """Returns {ok, root, pages: [url], emails: {email: first page url}, text, error}."""
-        result = {"ok": False, "root": "", "pages": [], "emails": {}, "text": "", "error": ""}
+        """Returns {ok, root, pages: [url], emails: {email: first page url}, text, error}.
+
+        Never raises: one odd website (a malformed link, an encoding the parser chokes on) must not stop a whole
+        search, so anything unexpected becomes this site's error."""
+        try:
+            return self._crawl(str(website or ""), hint_urls)
+        except Exception as e:                            # noqa: BLE001 - reported per site, logged with traceback
+            log.warning("Crawl of %s failed: %s", website, e, exc_info=True)
+            result = _empty_result()
+            result["error"] = f"crawler error ({type(e).__name__})"
+            return result
+        finally:
+            self.session.close()                          # no sockets left open per site
+
+    def _crawl(self, website, hint_urls):
+        result = _empty_result()
         self.pushback = None
-        started = time.monotonic()
+        self.requests_made = 0
+        self.deadline = time.monotonic() + self.cfg.get("max_seconds_per_site", 60)
         site = website.strip()
+        if not site:
+            result["error"] = "no website"
+            return result
         if not re.match(r"^https?://", site, re.I):
             site = "https://" + site
         home, final = None, site
-        for attempt in (site, re.sub(r"^https://", "http://", site, flags=re.I)):
+        attempts = [site]
+        if site.lower().startswith("https://"):
+            attempts.append("http://" + site[8:])        # old sites without a certificate
+        for attempt in attempts:
             try:
                 home, final = self._get(attempt)
-                if home is not None:
-                    break
             except requests.RequestException as e:
                 result["error"] = f"{type(e).__name__}"
+                continue
+            if home is not None or self.pushback:         # read it, or refused: never ask again another way
+                break
         if home is None:
             result["error"] = (f"site refused the crawler (HTTP {self.pushback})" if self.pushback
                                else result["error"] or "home page not reachable")
@@ -152,7 +209,7 @@ class Crawler:
         result["root"] = root
         base = f"{urlparse(final).scheme}://{urlparse(final).hostname}"
         robots = self._robots(base)
-        if not robots.can_fetch(UA, final):
+        if not robots.can_fetch(BOT_NAME, final):
             result["error"] = "robots.txt disallows crawling"
             return result
 
@@ -169,38 +226,46 @@ class Crawler:
             return soup
 
         soup = absorb(final, home)
-        visited.add(final.rstrip("/"))
+        visited.update({page_key(final), page_key(site)})
 
         # Rank the home page's own links, then add hint URLs from discovery and common fallbacks.
         ranked = []
         for a in soup.find_all("a", href=True):
-            href = urljoin(final, a["href"].strip()).split("#")[0]
+            try:
+                href = urljoin(final, a["href"].strip()).split("#")[0]
+            except ValueError:                            # malformed href
+                continue
             if SKIP_LINK.search(href) or not same_site(href, root):
                 continue
-            label = f"{href} {a.get_text(' ', strip=True)}"
+            label = link_label(href, a.get_text(" ", strip=True))
             for rank, pattern in enumerate(PAGE_PRIORITY):
                 if pattern.search(label):
                     ranked.append((rank, href))
                     break
-        queue = [u for u in hint_urls if u and same_site(u, root)]
+        queue = [str(u).strip() for u in hint_urls if u and str(u).strip().lower().startswith("http")]
+        queue = [u for u in queue if same_site(u, root) and not SKIP_LINK.search(u)]
         queue += [h for _, h in sorted(ranked, key=lambda x: x[0])]
-        if not any(PAGE_PRIORITY[0].search(u) for u in queue):
+        if not any(PAGE_PRIORITY[0].search(urlparse(u).path) for u in queue):
             queue += [urljoin(base, p) for p in FALLBACK_PATHS[:2]]
 
+        # Failed requests (404s, timeouts) count too, so a broken site isn't asked for page after page.
+        max_requests = self.cfg["max_pages_per_site"] * 2
         for url in queue:
             if len(result["pages"]) >= self.cfg["max_pages_per_site"] or self.pushback \
-                    or time.monotonic() - started > self.cfg.get("max_seconds_per_site", 60):
+                    or self.requests_made >= max_requests or time.monotonic() > self.deadline:
                 break
-            key = url.rstrip("/")
-            if key in visited or not robots.can_fetch(UA, url):
+            key = page_key(url)
+            if key in visited or not robots.can_fetch(BOT_NAME, url):
                 continue
             visited.add(key)
             time.sleep(self.cfg["delay_seconds"])
             try:
                 page, got = self._get(url)
-            except requests.RequestException:
+            except (requests.RequestException, ValueError, UnicodeError):   # bad link or host name: skip that page
                 continue
-            if page is not None and same_site(got, root):
+            got_key = page_key(got)
+            if page is not None and same_site(got, root) and (got_key == key or got_key not in visited):
+                visited.add(got_key)                      # a redirect to a page already read is not read twice
                 absorb(got, page)
 
         result["text"] = "\n".join(texts)

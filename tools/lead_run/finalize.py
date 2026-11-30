@@ -34,7 +34,7 @@ from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from common import CACHE, DATA, MASTER, RUNS, ROOT, cluster_products, country_info, domain, find_cluster, norm_name, products  # noqa: E402
+from common import BOT_UA, CACHE, DATA, MASTER, RUNS, ROOT, cluster_products, country_info, domain, find_cluster, norm_name, products  # noqa: E402
 
 CAPS = {"fit": 30, "evidence": 25, "size": 15, "contact": 15, "market": 15}
 EXTRA = ["Cluster_ID", "HS_Code", "Demand_Evidence", "Evidence level", "Lead_Score", "Priority", "Score breakdown",
@@ -120,7 +120,7 @@ def sanctions_lists():
     for name, url in SANCTION_URLS.items():
         f = d / name
         if not f.exists() or time.time() - f.stat().st_mtime > 86400:
-            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (lead-run sanctions screen)"})
+            req = urllib.request.Request(url, headers={"User-Agent": BOT_UA})
             try:
                 with urllib.request.urlopen(req, timeout=180) as r:
                     data = r.read()

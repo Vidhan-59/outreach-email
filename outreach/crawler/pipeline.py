@@ -118,7 +118,10 @@ def pick_markets(cfg: dict, cluster: dict, wanted: list[str] | None = None) -> l
             covered.update(m for m in row.get("markets", "").split(";") if m)
     pool = [country_info(m)["name"] for m in cfg["markets"] if not country_info(m).get("block")]
     pool.sort(key=lambda m: (covered[m], cfg["markets"].index(m) if m in cfg["markets"] else 99))
-    return pool[: cfg["markets_per_run"]]
+    chosen = pool[: max(1, int(cfg.get("markets_per_run") or 1))]
+    if not chosen:
+        raise SearchError("No market to search: every market in settings.json is blocked or the list is empty.")
+    return chosen
 
 
 def preview(cfg: dict | None = None) -> dict:
@@ -277,7 +280,7 @@ def run(store: MasterWorkbook, *, cluster: str | None = None, markets: list[str]
 
     def visit(r: dict) -> dict:
         c = r["candidate"]
-        hints = [c.get(k) for k in ("email_source_url", "contact_source_url", "source_url")]
+        hints = [c.get(k) for k in ("email_source_url", "contact_source_url", "source_url")]   # checked in crawl
         site = crawl.Crawler(cfg["crawl"]).crawl(c["website"], hints)
         with counter_lock:
             counter["done"] += 1
@@ -313,9 +316,12 @@ def run(store: MasterWorkbook, *, cluster: str | None = None, markets: list[str]
             r["id"] = added.get(r["row"]["Company"])
             r["status"] = "added" if r["id"] else ("parked" if parked else "skipped (already on file)")
 
-    run_file.write_text(json.dumps({"date": today.isoformat(), "cluster": cl["id"], "markets": markets,
-                                    "sanctions_lists": sanctions_date, "results": results},
-                                   ensure_ascii=False, indent=1, default=str), encoding="utf-8")
+    try:      # the leads are already in the workbook: a run file that can't be written must not undo the search
+        write_text_atomic(run_file, json.dumps({"date": today.isoformat(), "cluster": cl["id"], "markets": markets,
+                                                "sanctions_lists": sanctions_date, "results": results},
+                                               ensure_ascii=False, indent=1, default=str))
+    except OSError as e:
+        log.warning("Couldn't save the run file %s: %s", run_file.name, e)
     added_rows = [r for r in chosen if r.get("status") == "added"]
     rejected = Counter(re.split(r"\s*\(| '|:", r["reason"])[0] for r in results if r["status"] == "rejected")
     summary = {
