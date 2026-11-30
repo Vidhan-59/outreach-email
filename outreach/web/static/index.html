@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Outreach · Sheetal Aromatics</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><circle cx='8' cy='8' r='7' fill='%2312432f'/><circle cx='8' cy='8' r='3' fill='%23c9a45c'/></svg>" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="logo" aria-hidden="true"></span>
+      <div><strong>Sheetal Aromatics</strong><span>Export outreach</span></div>
+    </div>
+    <div class="search-status" id="search-status" aria-live="polite"></div>
+    <div class="top-actions">
+      <label class="sender">Sending as
+        <select id="sender"><option value="Vidhan">Vidhan</option><option value="Shailesh">Shailesh</option></select>
+      </label>
+      <button class="btn gold" id="find-now" title="Run a lead search now (about 15 minutes)">Find leads now</button>
+      <button class="btn ghost icon" id="refresh" title="Reload from Excel" aria-label="Reload">↻</button>
+    </div>
+    <div class="progress" id="progress" hidden><div class="bar" id="progress-bar"></div></div>
+  </header>
+
+  <main>
+    <section class="kpis" id="kpis" aria-label="Summary"></section>
+
+    <nav class="tabs" id="tabs" role="tablist" aria-label="Views"></nav>
+
+    <section class="filters" id="filters">
+      <input id="f-search" type="search" placeholder="Search company, email, product…  ( / )" aria-label="Search" />
+      <select id="f-country" aria-label="Country"></select>
+      <select id="f-group" aria-label="Product group"></select>
+      <select id="f-fit" aria-label="Minimum fit">
+        <option value="0">Any fit</option><option value="5">Fit 5</option><option value="4">Fit 4+</option><option value="3">Fit 3+</option>
+      </select>
+      <select id="f-status" aria-label="Status"></select>
+      <span class="count" id="row-count"></span>
+    </section>
+
+    <section id="table-view">
+      <div class="table-wrap">
+        <table id="leads">
+          <thead>
+            <tr>
+              <th data-sort="Fit (1-5)" class="c-fit">Fit</th>
+              <th data-sort="Company">Company</th>
+              <th data-sort="Recommended products">Target products</th>
+              <th data-sort="Primary email">Email</th>
+              <th data-sort="Send status">Status</th>
+              <th data-sort="_when">When</th>
+              <th class="c-actions"><span class="sr">Actions</span></th>
+            </tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+        <div class="empty" id="empty" hidden></div>
+      </div>
+      <nav class="pager" id="pager" hidden aria-label="Lead pages"></nav>
+    </section>
+
+    <section id="searches-view" hidden></section>
+
+    <section id="activity-view" hidden>
+      <div class="table-wrap">
+        <table class="plain">
+          <thead><tr><th>When</th><th>ID</th><th>Company</th><th>Action</th><th>Details</th></tr></thead>
+          <tbody id="activity-body"></tbody>
+        </table>
+      </div>
+      <nav class="pager" id="activity-pager" hidden aria-label="Activity pages"></nav>
+    </section>
+
+    <footer class="foot" id="foot"></footer>
+  </main>
+
+  <aside class="drawer" id="drawer" aria-hidden="true" aria-label="Lead details">
+    <div class="drawer-inner" id="drawer-inner"></div>
+  </aside>
+  <div class="scrim" id="scrim" hidden></div>
+
+  <dialog id="compose" aria-labelledby="compose-title">
+    <form method="dialog" class="compose-form">
+      <header>
+        <h2 id="compose-title">Compose email</h2>
+        <button class="btn ghost icon" value="cancel" aria-label="Close">✕</button>
+      </header>
+      <div class="compose-grid">
+        <label>To <input id="c-to" type="email" /></label>
+        <label>Sender
+          <select id="c-sender"><option value="Vidhan">Vidhan Shah</option><option value="Shailesh">Shailesh Shah</option></select>
+        </label>
+        <label>Email
+          <select id="c-step"><option value="1">First email</option><option value="2">Follow-up 1</option><option value="3">Follow-up 2 (last)</option></select>
+        </label>
+      </div>
+      <label>Subject <input id="c-subject" /></label>
+      <label>Message <textarea id="c-body" rows="17"></textarea></label>
+      <p class="hint" id="c-warning"></p>
+      <footer>
+        <button type="button" class="btn ghost" id="c-copy">Copy text</button>
+        <button type="button" class="btn" id="c-open">Open in email app</button>
+        <button type="button" class="btn primary" id="c-mark">✓ Mark as sent</button>
+      </footer>
+    </form>
+  </dialog>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  <script src="/app.js"></script>
+</body>
+</html>

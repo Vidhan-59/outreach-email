@@ -16,6 +16,8 @@
   },
   "dependencies": {
     "@anthropic-ai/sdk": "1.10.0",
+    "@neon/config": "^1.14.8",
+    "@neon/env": "^2.1.11",
     "@neondatabase/serverless": "1.2.1",
     "exceljs": "4.4.0",
     "jose": "6.2.18",

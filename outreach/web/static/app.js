@@ -1,0 +1,785 @@
+/* Sheetal Aromatics outreach dashboard. Talks to the local app (python -m outreach) over /api/*.
+   Emails are sent from the user's own mailbox; this page composes them and records what was sent. */
+"use strict";
+
+/* ------------------------------------------------------------------ constants */
+const SENDERS = {
+  Vidhan: { name: "Vidhan Shah", phone: "+91 94260 05911" },
+  Shailesh: { name: "Shailesh Shah", phone: "+91 98241 69906" },
+};
+const COMPANY = {
+  email: "info@sheetalaromatics.com",
+  site: "www.sheetalaromatics.com",
+  address: "A/7, Tirth Industrial Park 3A, Old Ahmedabad Bhavnagar Highway, Paldi Kankaj, Tal. Daskroi, Ahmedabad 382425, Gujarat, India",
+};
+const SUPPRESSED = ["Bounced", "Unsubscribed", "Do not email", "Replied - not interested"];
+const EUROPE = ["EU", "UK", "Europe (non-EU)"];
+const MAIL_SERVER_OK = ["OK", "valid"];
+const CONSENT = "Email (consent request)";
+const MAILTO_LIMIT = 1800;      // Windows mail handlers cut longer mailto: links
+
+const store = {   // per-browser conveniences; the page works without them (private windows, blocked storage)
+  get(k, d) { try { return localStorage.getItem(k) ?? d; } catch { return d; } },
+  set(k, v) { try { localStorage.setItem(k, v); } catch { /* ignore */ } },
+};
+const PAGE_SIZES = [25, 50, 100];
+const localToday = () => { const d = new Date(); return new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10); };
+
+const state = {
+  rows: [], hiddenNoEmail: 0, emailFinder: null, options: {}, today: localToday(), agent: false,
+  view: "today", sort: {}, selected: null, drawerDirty: false,
+  page: {}, pageSize: PAGE_SIZES.includes(Number(store.get("pageSize"))) ? Number(store.get("pageSize")) : 25,
+  activityPage: 1, historyPage: 1, historyRuns: [],
+  sender: SENDERS[store.get("sender")] ? store.get("sender") : "Vidhan",
+  search: null, wasRunning: false, pollTimer: null,
+};
+
+const notSent = (r) => (r["Send status"] || "Not sent") === "Not sent";
+/** New today: found by today's search, or an older company whose email was found today. */
+const newToday = (r) => r["Added on"] === state.today || r["Email added"] === state.today;
+const step = (r) => Number(r["Sequence step"] || 0);
+const consentOnly = (r) => r.Channel === CONSENT && r["Replied?"] !== "Yes";
+const daysAgo = (iso) => (iso ? Math.round((new Date(state.today) - new Date(iso)) / 86400000) : Infinity);
+
+/** Can this lead be emailed now? {ok, why} */
+function canSend(r) {
+  if (!r["Primary email"]) return { ok: false, why: "No email address yet" };
+  if (r["OK to cold email"] === "No") return { ok: false, why: "No cold email in this country (use LinkedIn / phone)" };
+  if (SUPPRESSED.includes(r["Send status"])) return { ok: false, why: `Status: ${r["Send status"]}` };
+  if (consentOnly(r) && step(r) >= 1) return { ok: false, why: "Consent request already sent (POPIA): wait for a yes" };
+  if (step(r) >= 3) return { ok: false, why: "All 3 emails sent" };
+  return { ok: true, why: "" };
+}
+
+const VIEWS = [
+  { id: "today", label: "Today's leads", test: newToday, badge: (r) => notSent(r), sort: ["Fit (1-5)", "desc"] },
+  { id: "ready", label: "Ready to send", test: (r) => notSent(r) && String(r["Next action"] || "").startsWith("Ready to email") && canSend(r).ok, sort: ["Fit (1-5)", "desc"] },
+  { id: "followup", label: "Follow-ups due", test: (r) => r["Next follow-up"] && r["Next follow-up"] <= state.today, sort: ["_when", "asc"] },
+  { id: "sequence", label: "In sequence", test: (r) => /^(Sent|Queued)/.test(r["Send status"] || ""), sort: ["_when", "desc"] },
+  { id: "replies", label: "Replies", test: (r) => String(r["Send status"] || "").startsWith("Replied"), sort: ["_when", "desc"] },
+  { id: "all", label: "All leads", test: () => true, sort: ["ID", "asc"] },
+  { id: "searches", label: "Searches", special: true, sep: true },
+  { id: "activity", label: "Activity", special: true },
+];
+const viewOf = (id) => VIEWS.find((v) => v.id === id);
+
+/* ------------------------------------------------------------------ helpers */
+const $ = (s) => document.querySelector(s);
+const $$ = (s) => document.querySelectorAll(s);
+const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+const fmtDate = (iso) => (iso ? new Date(String(iso).slice(0, 10) + "T00:00:00").toLocaleDateString("en-GB", { day: "2-digit", month: "short" }) : "");
+function fmtWhen(isoDateTime) {
+  if (!isoDateTime) return "";
+  const d = new Date(isoDateTime);
+  const day = isoDateTime.slice(0, 10) === state.today ? "today" : daysAgo(isoDateTime.slice(0, 10)) === -1 ? "tomorrow" : fmtDate(isoDateTime);
+  return `${day} at ${d.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })}`;
+}
+
+function toast(msg, { error = false, action = null, ms } = {}) {
+  const t = $("#toast");
+  t.innerHTML = `<span>${esc(msg)}</span>` + (action ? `<button type="button">${esc(action.label)}</button>` : "");
+  if (action) t.querySelector("button").onclick = () => { t.className = "toast"; action.fn(); };
+  t.className = "toast show" + (error ? " error" : "");
+  clearTimeout(toast._t);
+  toast._t = setTimeout(() => (t.className = "toast"), ms || (error ? 7000 : action ? 6000 : 2600));
+}
+
+async function api(path, body) {
+  const res = await fetch(path, body ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {});
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok && res.status !== 409) throw new Error(data.error || `Request failed (${res.status})`);
+  return data;
+}
+
+/** An http(s) URL from a workbook cell, or "" (blocks javascript: and other schemes; adds https:// if missing). */
+function safeUrl(v) {
+  const s = String(v || "").trim();
+  if (!s) return "";
+  const withScheme = /^[a-z][a-z0-9+.-]*:/i.test(s) ? s : `https://${s.replace(/^\/+/, "")}`;
+  try {
+    const u = new URL(withScheme);
+    return u.protocol === "http:" || u.protocol === "https:" ? u.href : "";
+  } catch { return ""; }
+}
+
+async function copyText(text, label = "Copied") {
+  try { await navigator.clipboard.writeText(text); toast(label); } catch { toast("Couldn't copy: select and copy by hand", { error: true }); }
+}
+
+function statusPill(r) {
+  const s = r["Send status"] || "Not sent";
+  let cls = "";
+  if (s === "Replied - interested") cls = "green";
+  else if (s.startsWith("Sent") || s === "Queued") cls = "blue";
+  else if (s === "Replied - not now") cls = "amber";
+  else if (["Bounced", "Unsubscribed", "Do not email", "Replied - not interested"].includes(s)) cls = "red";
+  if (s === "Not sent" && newToday(r)) return `<span class="pill new">New</span>`;
+  return `<span class="pill ${cls}">${esc(s)}</span>`;
+}
+
+function productChips(r, max = 3) {
+  const list = String(r["Recommended products"] || "").split(",").map((s) => s.trim()).filter(Boolean);
+  if (!list.length) return `<span class="muted">—</span>`;
+  const shown = list.slice(0, max).map((p) => `<span class="chip">${esc(p)}</span>`).join("");
+  return `<div class="chips">${shown}${list.length > max ? `<span class="chip more">+${list.length - max}</span>` : ""}</div>`;
+}
+
+/** The date that matters for this row in the current view. */
+function when(r) {
+  const fu = r["Next follow-up"];
+  if (fu && (state.view === "followup" || state.view === "sequence")) return { sort: fu, html: fu <= state.today ? `<span class="due">follow-up ${fmtDate(fu)}</span>` : `<span class="muted">follow-up ${fmtDate(fu)}</span>` };
+  if (String(r["Send status"] || "").startsWith("Replied")) return { sort: r["Reply date"] || "", html: `<span class="muted">replied ${fmtDate(r["Reply date"])}</span>` };
+  if (r["Last sent"]) return { sort: r["Last sent"], html: `<span class="muted">sent ${fmtDate(r["Last sent"])}</span>` };
+  if (r["Added on"]) return { sort: r["Added on"], html: `<span class="muted">added ${r["Added on"] === state.today ? "today" : fmtDate(r["Added on"])}</span>` };
+  return { sort: "", html: "" };
+}
+
+/* ------------------------------------------------------------------ loading */
+async function load({ keepDrawer = true } = {}) {
+  try {
+    const data = await api("/api/data");
+    const withEmail = data.rows.filter((r) => String(r["Primary email"] || "").trim());
+    Object.assign(state, { rows: withEmail, hiddenNoEmail: data.rows.length - withEmail.length, emailFinder: data.email_finder,
+      options: data.options, today: data.today, agent: data.agent });
+    $("#foot").innerHTML = `<span>Excel: ${esc(data.file)} · saved ${esc(data.modified)}</span>` +
+      (data.agent ? `<span><button class="btn small ghost" id="agent-push">⇪ Push companies to agent</button> <button class="btn small ghost" id="agent-pull">⇩ Pull agent contacts</button></span>` : "");
+    if (data.agent) wireAgentButtons();
+    buildFilters();
+    render();
+    if (keepDrawer && state.selected && !state.drawerDirty) {
+      const lead = state.rows.find((r) => r.ID === state.selected);
+      if (lead) openDrawer(lead);
+    }
+  } catch (e) {
+    toast(e.message, { error: true });
+  }
+}
+
+async function loadSearch() {
+  try {
+    const s = await api("/api/search");
+    state.search = s;
+    renderSearchStatus();
+    if (state.wasRunning && !s.running) {
+      await load();
+      const r = s.last_result;
+      if (s.last_error) toast(`Lead search stopped: ${s.last_error.message}`, { error: true });
+      else if (r) toast(`${leadsFound(r)} new leads ready to email`, { action: { label: "View", fn: () => setView("today") } });
+    }
+    const changed = state.wasRunning !== s.running;
+    state.wasRunning = s.running;
+    if (state.view === "searches") renderSearches({ refetch: changed });
+  } catch { /* the app may be restarting; try again on the next tick */ }
+  clearTimeout(state.pollTimer);
+  state.pollTimer = setTimeout(loadSearch, state.search?.running ? 4000 : 60000);
+}
+
+/* ------------------------------------------------------------------ search status (top bar) */
+/** Leads a search produced: new companies plus emails found for companies already on file. */
+const leadsFound = (r) => (r.added || 0) + (r.emails_found || 0);
+function renderSearchStatus() {
+  const s = state.search;
+  const el = $("#search-status");
+  const bar = $("#progress");
+  if (!s) return;
+  el.className = "search-status" + (s.running ? " running" : s.last_error ? " error" : "");
+  $("#find-now").disabled = s.running;
+  if (s.running) {
+    const p = s.progress || {};
+    el.innerHTML = `<span class="dot"></span><span>Finding leads · ${esc(p.phase || "starting")}</span>`;
+    bar.hidden = false;
+    const pct = p.total ? Math.max(4, Math.round((100 * (p.done || 0)) / p.total)) : null;
+    bar.classList.toggle("indeterminate", pct === null);
+    $("#progress-bar").style.width = pct === null ? "" : pct + "%";
+    return;
+  }
+  bar.hidden = true;
+  const next = s.next_run ? `next search ${fmtWhen(s.next_run)}` : "daily search is off";
+  const r = s.last_result;
+  if (s.last_error) el.innerHTML = `<span class="dot"></span><span>Last search failed: ${esc(s.last_error.message)} · ${esc(next)}</span>`;
+  else if (r && r.date === state.today) el.innerHTML = `<span class="dot"></span><span>${leadsFound(r)} new leads today${r.cluster ? ` · ${esc(r.cluster.name)}` : ""} · ${esc(next)}</span>`;
+  else el.innerHTML = `<span class="dot"></span><span>${esc(next.charAt(0).toUpperCase() + next.slice(1))}${s.next_search?.cluster ? ` · ${esc(s.next_search.cluster.name)}` : ""}</span>`;
+}
+
+async function findNow() {
+  const r = state.search?.last_result;
+  if (r && r.date === state.today && !confirm(`Today's search already found ${leadsFound(r)} leads. Search again?`)) return;
+  try {
+    const res = await api("/api/search/run", {});
+    if (!res.started) return toast("A search is already running");
+    state.search = res;
+    state.wasRunning = true;
+    renderSearchStatus();
+    toast("Search started: new leads appear here in about 15 minutes");
+    clearTimeout(state.pollTimer);
+    state.pollTimer = setTimeout(loadSearch, 3000);
+  } catch (e) {
+    toast(e.message, { error: true });
+  }
+}
+
+/* ------------------------------------------------------------------ filters */
+function fillSelect(el, values, allLabel) {
+  const current = el.value;
+  el.innerHTML = `<option value="">${allLabel}</option>` + values.map((v) => `<option>${esc(v)}</option>`).join("");
+  if (values.includes(current)) el.value = current;
+}
+function buildFilters() {
+  const uniq = (k) => [...new Set(state.rows.map((r) => r[k]).filter(Boolean))].sort();
+  fillSelect($("#f-country"), uniq("Country"), "All countries");
+  fillSelect($("#f-group"), uniq("Segment"), "All product groups");
+  fillSelect($("#f-status"), state.options.status || [], "Any status");
+}
+
+function filtered() {
+  const view = viewOf(state.view);
+  const q = $("#f-search").value.trim().toLowerCase();
+  const country = $("#f-country").value, group = $("#f-group").value, status = $("#f-status").value;
+  const fit = Number($("#f-fit").value || 0);
+  let rows = state.rows.filter(view.test);
+  if (q) rows = rows.filter((r) => ["ID", "Company", "Primary email", "Country", "City", "Recommended products", "Notes", "Industry"].some((k) => String(r[k] || "").toLowerCase().includes(q)));
+  if (country) rows = rows.filter((r) => r.Country === country);
+  if (group) rows = rows.filter((r) => r.Segment === group);
+  if (status && state.view === "all") rows = rows.filter((r) => (r["Send status"] || "Not sent") === status);
+  if (fit) rows = rows.filter((r) => Number(r["Fit (1-5)"] || 0) >= fit);
+  const [key, dir] = state.sort[state.view] || view.sort;
+  const val = (r) => (key === "_when" ? when(r).sort : r[key] ?? "");
+  rows.sort((a, b) => {
+    const x = val(a), y = val(b);
+    const c = typeof x === "number" && typeof y === "number" ? x - y : String(x).localeCompare(String(y), undefined, { numeric: true });
+    return dir === "asc" ? c : -c;
+  });
+  if (state.view === "today") rows.sort((a, b) => notSent(b) - notSent(a)); // unsent first, done ones below
+  return rows;
+}
+
+/* ------------------------------------------------------------------ rendering */
+function setView(id) {
+  state.view = id;
+  history.replaceState(null, "", `#${id}`);
+  render();
+  window.scrollTo({ top: 0, behavior: "smooth" });
+}
+
+function renderKpis() {
+  const r = state.rows;
+  const count = (id) => r.filter(viewOf(id).test).length;
+  const newToday = r.filter((x) => x["Added on"] === state.today);
+  const sentWeek = r.filter((x) => x["Last sent"] && daysAgo(x["Last sent"]) <= 6).length;
+  const kpis = [
+    ["today", `${newToday.filter(notSent).length}<small style="font-size:14px;opacity:.75"> / ${newToday.length}</small>`, "New today (to send / found)", "highlight"],
+    ["ready", count("ready"), "Ready to send"],
+    ["followup", count("followup"), "Follow-ups due", count("followup") ? "alert" : ""],
+    ["sequence", sentWeek, "Emails sent, last 7 days"],
+    ["replies", count("replies"), "Replies"],
+    ["replies", r.filter((x) => x["Send status"] === "Replied - interested").length, "Interested"],
+  ];
+  $("#kpis").innerHTML = kpis.map(([view, v, label, cls]) =>
+    `<button class="kpi ${cls || ""}" data-view="${view}"><div class="v">${v}</div><div class="l">${esc(label)}</div></button>`).join("");
+}
+
+function renderTabs() {
+  $("#tabs").innerHTML = VIEWS.map((v) => {
+    const n = v.special ? "" : `<span class="badge">${state.rows.filter((r) => v.test(r) && (v.badge ? v.badge(r) : true)).length}</span>`;
+    return `<button class="tab${v.sep ? " sep" : ""}" role="tab" data-view="${v.id}" aria-selected="${state.view === v.id}">${esc(v.label)}${n}</button>`;
+  }).join("");
+}
+
+function rowActions(r) {
+  if (!r.ID) return `<span class="muted" title="Restart the app to give this row an ID">—</span>`;
+  const c = canSend(r);
+  if (!c.ok) return `<span class="muted" title="${esc(c.why)}">—</span>`;
+  const label = step(r) === 0 ? "Compose" : `Follow-up ${step(r)}`;
+  return `<div class="row-actions">
+    <button class="btn small" data-compose="${esc(r.ID)}">${label}</button>
+    <button class="btn small primary" data-sent="${esc(r.ID)}" title="I've sent it from my mailbox">✓ Sent</button></div>`;
+}
+
+/* ------------------------------------------------------------------ pagination */
+/** Renders a pager into `el`. onGo(page) and onSize(size) are called on clicks. */
+function renderPager(el, { total, page, size, onGo, onSize, sizes = PAGE_SIZES, noun = "leads" }) {
+  const pages = Math.max(1, Math.ceil(total / size));
+  if (!total) { el.hidden = true; el.innerHTML = ""; return; }
+  el.hidden = false;
+  const from = (page - 1) * size + 1, to = Math.min(total, page * size);
+  const nums = [];
+  for (let n = 1; n <= pages; n++) {
+    if (n === 1 || n === pages || Math.abs(n - page) <= 1 || (page <= 3 && n <= 4) || (page >= pages - 2 && n >= pages - 3)) nums.push(n);
+    else if (nums.at(-1) !== "…") nums.push("…");
+  }
+  const btn = (n, label, aria, disabled = false) =>
+    `<button type="button" class="pg" data-page="${n}" ${disabled ? "disabled" : ""} aria-label="${aria}"${n === page && !label ? ' aria-current="page"' : ""}>${label || n}</button>`;
+  el.innerHTML = `
+    <span class="pager-info">${from}–${to} of ${total} ${noun}</span>
+    <span class="pager-pages">${pages > 1 ? btn(page - 1, "‹ Prev", "Previous page", page === 1) +
+      nums.map((n) => (n === "…" ? `<span class="gap">…</span>` : btn(n, "", `Page ${n}`))).join("") +
+      btn(page + 1, "Next ›", "Next page", page === pages) : ""}</span>
+    ${onSize ? `<label class="pager-size">Rows <select aria-label="Rows per page">${sizes.map((n) => `<option ${n === size ? "selected" : ""}>${n}</option>`).join("")}</select></label>` : ""}`;
+  el.querySelectorAll("[data-page]").forEach((b) => (b.onclick = () => onGo(Number(b.dataset.page))));
+  if (onSize) el.querySelector("select").onchange = (e) => onSize(Number(e.target.value));
+}
+
+/** Clamps a page number to the pages that exist. */
+const clampPage = (page, total, size) => Math.min(Math.max(1, page || 1), Math.max(1, Math.ceil(total / size)));
+
+function scrollToTable(sel) {
+  const top = $(sel).getBoundingClientRect().top + window.scrollY - 70;
+  if (window.scrollY > top) window.scrollTo({ top, behavior: "smooth" });
+}
+
+function renderTable() {
+  const all = filtered();
+  const view = viewOf(state.view);
+  const size = state.pageSize;
+  const page = (state.page[state.view] = clampPage(state.page[state.view], all.length, size));
+  const rows = all.slice((page - 1) * size, page * size);
+  $("#row-count").textContent = `${all.length} lead${all.length === 1 ? "" : "s"}`;
+  const [key, dir] = state.sort[state.view] || view.sort;
+  $$("#leads th[data-sort]").forEach((th) => {
+    th.classList.toggle("sorted", th.dataset.sort === key);
+    th.classList.toggle("asc", th.dataset.sort === key && dir === "asc");
+  });
+  $("#leads tbody").innerHTML = rows.map((r) => {
+    const done = state.view === "today" && !notSent(r);
+    return `<tr data-id="${esc(r.ID)}" class="${state.selected === r.ID ? "selected" : ""}${done ? " done" : ""}">
+      <td><span class="fit f${esc(r["Fit (1-5)"])}">${esc(r["Fit (1-5)"] ?? "")}</span></td>
+      <td class="company"><strong title="${esc(r.Company)}">${esc(r.Company)}</strong><small>${esc([r.City, r.Country].filter(Boolean).join(", "))}</small></td>
+      <td>${productChips(r)}</td>
+      <td class="email">${r["Primary email"] ? `${esc(r["Primary email"])} <button class="copy" data-copy="${esc(r["Primary email"])}" title="Copy email">⧉</button>` : `<span class="muted">no email</span>`}</td>
+      <td>${statusPill(r)}${step(r) ? ` <span class="muted">${step(r)}/3</span>` : ""}</td>
+      <td>${when(r).html}</td>
+      <td>${done ? `<span class="pill green">✓ sent</span>` : rowActions(r)}</td>
+    </tr>`;
+  }).join("");
+  const empty = $("#empty");
+  empty.hidden = rows.length > 0;
+  if (!rows.length) empty.innerHTML = emptyMessage();
+  renderPager($("#pager"), {
+    total: all.length, page, size,
+    onGo: (n) => { state.page[state.view] = n; renderTable(); scrollToTable("#table-view"); },
+    onSize: (n) => { state.pageSize = n; store.set("pageSize", n); state.page[state.view] = 1; renderTable(); },
+  });
+}
+
+function emptyMessage() {
+  const s = state.search;
+  if (state.view === "today") {
+    if (s?.running) return `<h3>Finding today's leads…</h3><p>${esc(s.progress?.phase || "")}. They appear here as soon as the search finishes.</p>`;
+    const ready = state.rows.filter(viewOf("ready").test).length;
+    return `<h3>No new leads yet today</h3><p>${s?.next_run ? `The daily search runs ${esc(fmtWhen(s.next_run))}.` : "The daily search is switched off."}
+      ${ready ? ` Meanwhile, <a href="#" data-goto="ready">${ready} earlier leads are ready to send</a>.` : ""}</p>
+      <p><button class="btn gold" data-find>Find leads now</button></p>`;
+  }
+  if (state.view === "followup") return `<h3>No follow-ups due</h3><p>Follow-ups come up 4 days after each email.</p>`;
+  return `<h3>Nothing here</h3><p>Try clearing the search box or filters.</p>`;
+}
+
+function renderSearches({ refetch = true } = {}) {
+  const s = state.search;
+  const el = $("#searches-view");
+  if (!s) { el.innerHTML = `<p class="muted">Loading…</p>`; return; }
+  const detailsOpen = !!el.querySelector("details[open]");
+  const r = s.last_result;
+  const nxt = s.next_search || {};
+  const ef = state.emailFinder;
+  const rejected = r ? Object.entries(r.rejected || {}).map(([k, n]) => `<li>${n} × ${esc(k)}</li>`).join("") : "";
+  el.innerHTML = `
+    <div class="cards">
+      <div class="card"><h3>Next search</h3>
+        ${s.running ? `<p><strong>Running now:</strong> ${esc(s.progress?.phase || "")}</p>` : `<p><strong>${s.next_run ? esc(fmtWhen(s.next_run)) : "Daily search is off"}</strong></p>`}
+        ${nxt.error ? `<p class="note warn">${esc(nxt.error)}</p>` : nxt.cluster ? `<p>${esc(nxt.cluster.name)} buyers in ${esc(nxt.markets.join(" and "))}</p>` : ""}
+        <p class="muted">Up to ${s.daily_target} new leads with a published email, every day at ${esc(s.schedule?.daily_time || "09:30")}: first emails for companies already on file, then new companies. It takes about 15–25 minutes and runs in the background.</p>
+        <p><button class="btn gold" data-find ${s.running ? "disabled" : ""}>Find leads now</button></p>
+      </div>
+      <div class="card"><h3>Last search</h3>
+        ${s.last_error ? `<p class="note warn">Failed ${esc(fmtWhen(s.last_error.when))}: ${esc(s.last_error.message)}</p>` : ""}
+        ${r ? `<p><strong>${leadsFound(r)} leads ready to email</strong> ${esc(fmtWhen(r.finished))}</p>
+          ${r.emails_tried ? `<p>${r.emails_found || 0} emails found for companies on file (${r.emails_tried} checked)</p>` : ""}
+          ${r.cluster ? `<p>${r.added} new companies · ${esc(r.cluster.name)} · ${esc(r.markets.join(", "))}</p>
+          <p class="muted">${r.candidates} companies found → ${r.qualified} qualified → ${r.added} added${r.parked ? ` (${r.parked} waiting: Excel had the file open)` : ""}</p>` :
+          `<p class="muted">No new-company search needed: the day's target was met.</p>`}
+          ${rejected ? `<details${detailsOpen ? " open" : ""}><summary class="muted">Why others were left out</summary><ul>${rejected}</ul></details>` : ""}` : `<p class="muted">No search yet.</p>`}
+      </div>
+      ${ef ? `<div class="card"><h3>Companies without an email</h3>
+        <p><strong>${ef.missing}</strong> companies on file still need an email. They are hidden from these lists until one is found.</p>
+        <p class="muted">${ef.waiting} due for a try in the next search${ef.gave_up ? ` · ${ef.gave_up} given up after ${ef.max_tries} tries` : ""}${ef.found_total ? ` · ${ef.found_total} found so far` : ""}</p>
+        <p class="muted">Hunter backup: ${ef.hunter.enabled ? `${ef.hunter.used} of ${ef.hunter.cap} free searches used this month` : "off"}</p>
+      </div>` : ""}
+      <div class="card"><h3>Product groups</h3>
+        <ul class="groups">${(s.clusters || []).map((c) => `<li><span class="state pill ${c.enabled ? "green" : ""}">${c.enabled ? "On" : "Off"}</span>
+          <div>${esc(c.name)}${c.enabled ? "" : `<small>Waiting for: ${esc(c.waiting_for)}</small>`}</div></li>`).join("")}</ul>
+      </div>
+    </div>
+    <div class="table-wrap"><table class="plain">
+      <thead><tr><th>Date</th><th>Product group</th><th>Markets</th><th>New companies</th><th>Emails found</th><th>Priority A / B / C</th><th>Named emails</th><th>Left out</th></tr></thead>
+      <tbody id="history-body"><tr><td colspan="8" class="muted">Loading…</td></tr></tbody></table>
+      <nav class="pager" id="history-pager" hidden aria-label="Search history pages"></nav></div>`;
+  const names = Object.fromEntries((s.clusters || []).map((c) => [c.id, c.name]));
+  if (!refetch && state.historyRuns.length) return renderHistory(names);
+  api("/api/search/history").then(({ runs }) => {
+    if (state.view !== "searches") return;
+    state.historyRuns = runs;
+    renderHistory(names);
+  }).catch((e) => toast(e.message, { error: true }));
+}
+
+function renderHistory(names) {
+  const runs = state.historyRuns;
+  const size = 10;
+  const page = (state.historyPage = clampPage(state.historyPage, runs.length, size));
+  const dash = (v) => (v === undefined || v === null || v === "" ? "—" : esc(v));
+  $("#history-body").innerHTML = runs.slice((page - 1) * size, page * size).map((h) => `<tr><td class="nowrap">${fmtDate(h.date)}</td>
+    <td>${h.cluster ? esc(names[h.cluster] || h.cluster) : `<span class="muted">Emails for companies on file</span>`}</td>
+    <td>${esc((h.markets || "").split(";").filter(Boolean).join(", ")) || "—"}</td><td><strong>${dash(h.leads)}</strong></td><td>${dash(h.emails_found)}</td>
+    <td>${h.cluster ? `${dash(h.A)} / ${dash(h.B)} / ${dash(h.C)}` : "—"}</td><td>${dash(h.named_email)}</td><td class="muted">${dash(h.rejected)}</td></tr>`).join("")
+    || `<tr><td colspan="8" class="muted">No searches yet.</td></tr>`;
+  renderPager($("#history-pager"), { total: runs.length, page, size, noun: "searches",
+    onGo: (n) => { state.historyPage = n; renderHistory(names); } });
+}
+
+async function renderActivity(scroll = false) {
+  try {
+    const size = state.pageSize;
+    const data = await api(`/api/activity?page=${state.activityPage}&size=${size}`);
+    if (state.view !== "activity") return;
+    const last = Math.max(1, Math.ceil(data.total / size));
+    if (state.activityPage > last) { state.activityPage = last; return renderActivity(scroll); }
+    $("#activity-body").innerHTML = data.activity.map((a) => `<tr><td class="muted nowrap">${esc(a.time)}</td><td>${esc(a.id)}</td><td>${esc(a.company)}</td>
+      <td>${esc(a.action)}</td><td class="muted">${esc(a.details)}</td></tr>`).join("") || `<tr><td colspan="5" class="muted">No activity yet.</td></tr>`;
+    renderPager($("#activity-pager"), {
+      total: data.total, page: state.activityPage, size, noun: "entries",
+      onGo: (n) => { state.activityPage = n; renderActivity(true); },
+      onSize: (n) => { state.pageSize = n; store.set("pageSize", n); state.activityPage = 1; renderActivity(); },
+    });
+    if (scroll) scrollToTable("#activity-view");
+  } catch (e) { toast(e.message, { error: true }); }
+}
+
+function render() {
+  renderKpis();
+  renderTabs();
+  const special = viewOf(state.view).special;
+  $("#table-view").hidden = !!special;
+  $("#filters").hidden = !!special;
+  $("#searches-view").hidden = state.view !== "searches";
+  $("#activity-view").hidden = state.view !== "activity";
+  $("#f-status").hidden = state.view !== "all";
+  $("#pager").hidden = !!special;
+  if (state.view === "searches") renderSearches();
+  else if (state.view === "activity") renderActivity();
+  else renderTable();
+}
+
+/* ------------------------------------------------------------------ actions */
+const leadById = (id) => state.rows.find((r) => r.ID === id);
+
+function replaceLead(updated) {
+  const i = state.rows.findIndex((r) => r.ID === updated.ID);
+  if (i >= 0) state.rows[i] = updated;
+  render();
+  if (state.selected === updated.ID) openDrawer(updated);
+}
+
+const busy = new Set();     // lead IDs with a request in flight
+
+/** Disables every button for this lead while a request runs. */
+function setBusy(id, on) {
+  if (on) busy.add(id); else busy.delete(id);
+  document.querySelectorAll("[data-sent], [data-compose], #drawer [data-act], #c-mark").forEach((b) => {
+    const forLead = b.dataset.sent || b.dataset.compose || (b.closest("#drawer") ? state.selected : state.composing);
+    if (forLead !== id) return;
+    if (on) { b.dataset.wasDisabled = b.disabled ? "1" : ""; b.disabled = true; }
+    else if ("wasDisabled" in b.dataset) { b.disabled = b.dataset.wasDisabled === "1"; delete b.dataset.wasDisabled; }
+  });
+}
+
+async function runAction(lead, action, extra = {}) {
+  if (!lead?.ID || busy.has(lead.ID)) return null;
+  if (action === "reset" && !confirm(`Clear all send tracking for ${lead.Company}?`)) return null;
+  setBusy(lead.ID, true);
+  try {
+    const { lead: updated } = await api("/api/action", { id: lead.ID, action, ...extra });
+    busy.delete(lead.ID);
+    replaceLead(updated);
+    return updated;
+  } catch (e) {
+    toast(e.message, { error: true });
+    return null;
+  } finally {
+    setBusy(lead.ID, false);
+  }
+}
+
+async function markSent(lead, extra = {}) {
+  const firstSend = step(lead) === 0;
+  const updated = await runAction(lead, "sent", { owner: state.sender, ...extra });
+  if (!updated) return null;
+  toast(`${lead.Company}: ${updated["Send status"]}`, firstSend ? { action: { label: "Undo", fn: () => undoFirstSend(updated) } } : {});
+  return updated;
+}
+
+async function undoFirstSend(lead) {
+  try {
+    const { lead: updated } = await api("/api/action", { id: lead.ID, action: "reset" });
+    replaceLead(updated);
+    toast("Undone: back to not sent");
+  } catch (e) { toast(e.message, { error: true }); }
+}
+
+async function saveFields(lead, fields) {
+  const changes = {};
+  for (const [k, v] of Object.entries(fields)) if ((lead[k] ?? "") !== v) changes[k] = v;
+  if (!Object.keys(changes).length) return toast("Nothing changed");
+  try {
+    const { lead: updated } = await api("/api/update", { id: lead.ID, changes, label: "Edited " + Object.keys(changes).join(", ") });
+    state.drawerDirty = false;
+    replaceLead(updated);
+    toast("Saved to Excel");
+  } catch (e) { toast(e.message, { error: true }); }
+}
+
+/* ------------------------------------------------------------------ drawer */
+function openDrawer(lead) {
+  state.selected = lead.ID;
+  state.drawerDirty = false;
+  const c = canSend(lead);
+  const s = step(lead);
+  const links = [lead.Website, lead["Product link 1"], lead["Product link 2"], lead.LinkedIn].map(safeUrl).filter(Boolean);
+  const opt = (list, val) => list.map((v) => `<option ${v === (val || "") ? "selected" : ""} value="${esc(v)}">${esc(v || "—")}</option>`).join("");
+  $("#drawer-inner").innerHTML = `
+    <button class="btn ghost icon close" id="d-close" aria-label="Close">✕</button>
+    <h2>${esc(lead.Company)}</h2>
+    <div class="sub">${esc(lead.ID)} · ${esc([lead.City, lead.Country].filter(Boolean).join(", "))} · ${esc(lead["Buyer type"] || "")} · fit ${esc(lead["Fit (1-5)"])}/5</div>
+    <div style="margin-top:10px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">${statusPill(lead)} <span class="muted">Email ${s}/3</span>
+      ${lead["Last sent"] ? `<span class="muted">· last sent ${fmtDate(lead["Last sent"])}</span>` : ""}
+      ${lead["Next follow-up"] ? `<span class="${lead["Next follow-up"] <= state.today ? "due" : "muted"}">· follow-up ${fmtDate(lead["Next follow-up"])}</span>` : ""}</div>
+
+    <section>
+      <h3>Target products</h3>
+      ${productChips(lead, 8)}
+      ${lead["Pitch notes"] ? `<p class="note">${esc(lead["Pitch notes"])}</p>` : ""}
+      <div class="links">${links.map((l) => `<a href="${esc(l)}" target="_blank" rel="noopener">${esc(l)}</a>`).join("")}</div>
+    </section>
+
+    <section>
+      <h3>Email</h3>
+      ${c.ok ? "" : `<p class="note warn">${esc(c.why)}</p>`}
+      <div class="actions">
+        <button class="btn primary" id="d-compose" ${c.ok ? "" : "disabled"}>✉ ${s === 0 ? "Compose first email" : `Compose follow-up ${s}`}</button>
+        <button class="btn" data-act="sent" ${c.ok ? "" : "disabled"}>✓ Mark sent</button>
+      </div>
+      <div class="actions" style="margin-top:8px">
+        <button class="btn small" data-act="replied-interested">Replied: interested</button>
+        <button class="btn small" data-act="replied-not-now">Not now</button>
+        <button class="btn small" data-act="replied-not-interested">Not interested</button>
+        <button class="btn small warn" data-act="bounced">Bounced</button>
+        <button class="btn small warn" data-act="unsubscribed">Unsubscribed</button>
+        <button class="btn small ghost" data-act="reset" title="Clear send tracking">Reset</button>
+      </div>
+    </section>
+
+    <section>
+      <h3>Contact</h3>
+      <dl class="kv">
+        <dt>Email</dt><dd>${lead["Primary email"] ? `<span class="email">${esc(lead["Primary email"])}</span> <button class="copy" data-copy="${esc(lead["Primary email"])}">⧉</button>
+          <div class="muted" style="font-size:12px">${esc(lead["Email type"] || "")}${lead["Mail server check"] ? ` · mail server ${esc(lead["Mail server check"])}` : ""}</div>` : "—"}</dd>
+        <dt>Other emails</dt><dd>${esc(lead["Other emails found"] || "—")}</dd>
+        <dt>Found on</dt><dd>${safeUrl(lead["Email found on"]) && /^https?:/i.test(lead["Email found on"]) ? `<a href="${esc(safeUrl(lead["Email found on"]))}" target="_blank" rel="noopener">${esc(lead["Email found on"])}</a>` : esc(lead["Email found on"] || "—")}</dd>
+        <dt>Phone</dt><dd>${esc(lead.Phone || "—")}</dd>
+        <dt>Country rule</dt><dd>${esc(lead["OK to cold email"] || "")} · ${esc(lead["Email rule (country)"] || "")}</dd>
+      </dl>
+    </section>
+
+    ${(lead._contacts || []).length ? `<section><h3>Buyer contacts (agent)</h3>${lead._contacts.map((x) => `
+      <div class="note"><strong>${esc(x.Name || "—")}</strong> · ${esc(x.Title || "")} <span class="pill">${esc(x.Role || "")}</span><br>
+      <span class="email">${esc(x.Email)}</span> <span class="muted">(${esc(x.Verification || "")})</span>
+      ${x.Email !== lead["Primary email"] ? `<div style="margin-top:6px"><button class="btn small" data-use-email="${esc(x.Email)}">Use as primary email</button></div>` : ""}</div>`).join("")}</section>` : ""}
+
+    <section>
+      <h3>Deal</h3>
+      <label>Outcome <select id="d-outcome">${opt(state.options.outcome || [], lead.Outcome)}</select></label>
+      <label>Owner <select id="d-owner">${opt(state.options.owner || [], lead.Owner)}</select></label>
+      <label>Primary email <input id="d-email" type="email" value="${esc(lead["Primary email"] || "")}" /></label>
+      <label>Notes <textarea id="d-notes" rows="4">${esc(lead.Notes || "")}</textarea></label>
+      <button class="btn primary" id="d-save">Save changes</button>
+    </section>
+
+    <section>
+      <h3>About</h3>
+      <dl class="kv">
+        <dt>Product group</dt><dd>${esc(lead.Segment || "")}</dd>
+        <dt>Industry</dt><dd>${esc(lead.Industry || "")}</dd>
+        <dt>Employees</dt><dd>${esc(lead.Employees || "—")}</dd>
+        <dt>Added</dt><dd>${lead["Added on"] ? `${fmtDate(lead["Added on"])} · ${esc(lead["Lead source"] || "")}` : "—"}</dd>
+        <dt>First sent</dt><dd>${fmtDate(lead["First sent"]) || "—"}</dd>
+      </dl>
+      <p class="muted" style="font-size:13px">${esc(lead["Company description"] || "")}</p>
+    </section>`;
+  $("#drawer").classList.add("open");
+  $("#drawer").setAttribute("aria-hidden", "false");
+  $("#scrim").hidden = false;
+  $$("#leads tbody tr").forEach((tr) => tr.classList.toggle("selected", tr.dataset.id === lead.ID));
+
+  ["#d-outcome", "#d-owner", "#d-email", "#d-notes"].forEach((s) => $(s).addEventListener("input", () => (state.drawerDirty = true)));
+  $("#d-close").onclick = closeDrawer;
+  $("#d-compose").onclick = () => openCompose(lead);
+  $$("#drawer [data-act]").forEach((b) => (b.onclick = () => (b.dataset.act === "sent" ? markSent(lead) : runAction(lead, b.dataset.act))));
+  $$("#drawer [data-use-email]").forEach((b) => (b.onclick = () => saveFields(lead, { "Primary email": b.dataset.useEmail })));
+  $("#d-save").onclick = () => saveFields(lead, { Outcome: $("#d-outcome").value, Owner: $("#d-owner").value,
+    "Primary email": $("#d-email").value.trim(), Notes: $("#d-notes").value.trim() });
+}
+
+function closeDrawer() {
+  if (state.drawerDirty && !confirm("Discard unsaved changes?")) return;
+  state.selected = null;
+  state.drawerDirty = false;
+  $("#drawer").classList.remove("open");
+  $("#drawer").setAttribute("aria-hidden", "true");
+  $("#scrim").hidden = true;
+  $$("#leads tbody tr.selected").forEach((tr) => tr.classList.remove("selected"));
+}
+
+/* ------------------------------------------------------------------ compose */
+const firstProduct = (lead) => (lead["Recommended products"] || "").split(",")[0].trim() || "our products";
+function productList(lead) {
+  const list = (lead["Recommended products"] || "").split(",").map((s) => s.trim()).filter(Boolean).slice(0, 3);
+  return list.length > 1 ? list.slice(0, -1).join(", ") + " and " + list.at(-1) : list[0] || "our products";
+}
+function countryLine(lead) {
+  const c = lead.Country;
+  if (c === "United States") return "\n• For US buyers we can discuss the per-lot test reports you need before you commit.";
+  if (["United Arab Emirates", "Saudi Arabia", "Qatar", "Oman", "Kuwait", "Bahrain", "Malaysia", "Indonesia"].includes(c))
+    return "\n• If you need Halal documentation, tell us and we will confirm what is available for your product.";
+  return "";
+}
+
+function template(lead, stepNo, senderKey) {
+  const s = SENDERS[senderKey];
+  const p1 = firstProduct(lead);
+  const link = lead["Product link 1"] || `https://${COMPANY.site}`;
+  const europe = EUROPE.includes(lead.Region);
+  const found = europe ? `I found ${lead.Company}'s contact address on your website and am writing because ` : "I'm writing because ";
+  const signature = `Best regards,\n${s.name}\nSheetal Aromatics, supplier & exporter since 2005\n${s.phone} (phone/WhatsApp) · ${COMPANY.email}\n${COMPANY.site}\n${COMPANY.address}`;
+  const optOut = `\n\nIf you'd rather not hear from us, just reply "unsubscribe" and we won't email you again.`;
+  if (consentOnly(lead)) {
+    return {
+      subject: `May we send you ${p1} supply details?`,
+      body: `Hello ${lead.Company} team,\n\nI'm ${s.name} from Sheetal Aromatics, a supplier and exporter of raw materials in Ahmedabad, India. ${found}your range looks like a fit for ${productList(lead)}.\n\nBefore sending any offers, may we email you specifications and availability for ${p1}? A simple "yes" is enough; if we don't hear back, we won't write again.\n\n${signature}`,
+    };
+  }
+  if (stepNo === 1) {
+    return {
+      subject: `${p1} supply from India: specs and samples for ${lead.Company}`,
+      body: `Hello ${lead.Company} team,\n\nI'm ${s.name} from Sheetal Aromatics in Ahmedabad, India. We have supplied raw materials since 2005 and export to buyers in 5+ countries (Importer Exporter Code 0805014608). ${found}your range looks like a fit for ${productList(lead)}.\n\nHow we work with new buyers:\n• We quote against your own specification (grade, purity, packing).\n• COA and SDS are provided; other documents are confirmed per order.\n• Sample first, then a trial lot, then regular orders, on EXW, FOB or CIF terms.${countryLine(lead)}\n\nWould a specification sheet and a sample of ${p1} be useful? If so, tell me the grade and the approximate quantity you buy, and I'll come back with availability.\n\nProduct details: ${link}\n\n${signature}${optOut}`,
+    };
+  }
+  if (stepNo === 2) {
+    return {
+      subject: `Re: ${p1} supply from India: specs and samples for ${lead.Company}`,
+      body: `Hello again,\n\nFollowing up on my note about ${p1}. If you are reviewing suppliers this quarter, I can send our specification sheet and arrange a sample against your requirements, so you can compare it with your current material.\n\nIs there someone in purchasing or product development I should speak to instead?\n\n${signature}${optOut}`,
+    };
+  }
+  return {
+    subject: `Re: ${p1} supply from India: specs and samples for ${lead.Company}`,
+    body: `Hello,\n\nI won't keep filling your inbox, so this is my last note for now. If ${p1} or ${productList(lead)} come up on your sourcing list later, just reply to this email and we'll pick it up from there.\n\nThank you for your time.\n\n${signature}${optOut}`,
+  };
+}
+
+function openCompose(lead) {
+  state.composing = lead.ID;
+  const stepNo = Math.min(step(lead) + 1, 3);
+  $("#c-to").value = lead["Primary email"] || "";
+  $("#c-sender").value = state.sender;
+  $("#c-step").value = String(stepNo);
+  $("#compose-title").textContent = `Email to ${lead.Company}`;
+  const warn = [];
+  if (lead["OK to cold email"] === "Check") warn.push("Check the country email rule before sending.");
+  if (String(lead["Email type"] || "").startsWith("Free-mail")) warn.push("Free-mail address: confirm it belongs to the company.");
+  if (lead["Mail server check"] && !MAIL_SERVER_OK.includes(lead["Mail server check"])) warn.push(`Mail server check: ${lead["Mail server check"]}.`);
+  $("#c-warning").textContent = warn.join(" ");
+  const fill = () => {
+    const t = template(lead, Number($("#c-step").value), $("#c-sender").value);
+    $("#c-subject").value = t.subject;
+    $("#c-body").value = t.body;
+  };
+  fill();
+  $("#c-step").onchange = fill;
+  $("#c-sender").onchange = fill;
+  $("#c-copy").onclick = () => copyText(`Subject: ${$("#c-subject").value}\n\n${$("#c-body").value}`, "Email copied: paste it into your mail app");
+  $("#c-open").onclick = async () => {
+    const to = encodeURIComponent($("#c-to").value.trim()), subject = encodeURIComponent($("#c-subject").value);
+    const full = `mailto:${to}?subject=${subject}&body=${encodeURIComponent($("#c-body").value)}`;
+    if (full.length <= MAILTO_LIMIT) { window.location.href = full; return; }
+    // Too long for a mailto link (the end, with the unsubscribe line, would be cut): copy the text instead.
+    try {
+      await navigator.clipboard.writeText($("#c-body").value);
+      toast("The message is long, so it was copied: paste it into the email that opens", { ms: 6000 });
+    } catch { toast("Message too long for a mail link: use Copy text instead", { error: true }); return; }
+    window.location.href = `mailto:${to}?subject=${subject}`;
+  };
+  $("#c-mark").disabled = busy.has(lead.ID);
+  $("#c-mark").onclick = async () => {
+    const updated = await markSent(lead, { owner: $("#c-sender").value, subject: $("#c-subject").value });
+    if (updated) $("#compose").close();
+  };
+  $("#compose").showModal();
+}
+
+/* ------------------------------------------------------------------ agent sync (optional) */
+function wireAgentButtons() {
+  $("#agent-push").onclick = async () => {
+    try { const r = await api("/api/agent/push", {}); toast(`Sent ${r.sent} companies to the agent (${r.written} saved there).`); }
+    catch (e) { toast(e.message, { error: true }); }
+  };
+  $("#agent-pull").onclick = async () => {
+    try { const r = await api("/api/agent/pull", {}); toast(`${r.contacts} contacts pulled · ${r.primaryFilled} emails filled`); await load(); }
+    catch (e) { toast(e.message, { error: true }); }
+  };
+}
+
+/* ------------------------------------------------------------------ events */
+document.addEventListener("click", (e) => {
+  const t = e.target;
+  const kpiOrTab = t.closest("[data-view]");
+  if (kpiOrTab && (kpiOrTab.classList.contains("tab") || kpiOrTab.classList.contains("kpi"))) return setView(kpiOrTab.dataset.view);
+  if (t.closest("[data-find]")) return findNow();
+  const go = t.closest("[data-goto]");
+  if (go) { e.preventDefault(); return setView(go.dataset.goto); }
+  const cp = t.closest("[data-copy]");
+  if (cp) { e.stopPropagation(); return copyText(cp.dataset.copy, "Email copied"); }
+  const compose = t.closest("[data-compose]");
+  if (compose) { e.stopPropagation(); const lead = leadById(compose.dataset.compose); return lead && openCompose(lead); }
+  const sent = t.closest("[data-sent]");
+  if (sent) { e.stopPropagation(); const lead = leadById(sent.dataset.sent); return lead && markSent(lead); }
+  const th = t.closest("#leads th[data-sort]");
+  if (th) {
+    const [key, dir] = state.sort[state.view] || viewOf(state.view).sort;
+    state.sort[state.view] = [th.dataset.sort, key === th.dataset.sort && dir === "desc" ? "asc" : "desc"];
+    state.page[state.view] = 1;
+    return renderTable();
+  }
+  const tr = t.closest("#leads tbody tr[data-id]");
+  if (tr && tr.dataset.id) { const lead = leadById(tr.dataset.id); if (lead) openDrawer(lead); }
+});
+
+["#f-search", "#f-country", "#f-group", "#f-fit", "#f-status"].forEach((s) => $(s).addEventListener("input", () => {
+  state.page[state.view] = 1;
+  renderTable();
+}));
+$("#scrim").addEventListener("click", closeDrawer);
+// Enter in a compose field would submit the dialog's form and close it, losing edits. Only the ✕ closes it.
+$("#compose form").addEventListener("submit", (e) => { if (e.submitter?.value !== "cancel") e.preventDefault(); });
+$("#refresh").addEventListener("click", () => load().then(() => toast("Reloaded from Excel")));
+$("#find-now").addEventListener("click", findNow);
+$("#sender").value = state.sender;
+$("#sender").addEventListener("change", (e) => { state.sender = e.target.value; store.set("sender", state.sender); });
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && $("#drawer").classList.contains("open") && !$("#compose").open) closeDrawer();
+  if (e.key === "/" && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) { e.preventDefault(); $("#f-search").focus(); }
+});
+// Pick up edits made in Excel when you come back to this tab.
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") { load(); loadSearch(); } });
+
+if (viewOf(location.hash.slice(1))) state.view = location.hash.slice(1);
+load({ keepDrawer: false });
+loadSearch();

@@ -1,6 +1,6 @@
 import { env } from "@/lib/env"
 import { sql } from "@/lib/db"
-import { cachedCall, type SpendContext } from "@/lib/credits"
+import { BudgetExceededError, cachedCall, type SpendContext } from "@/lib/credits"
 import { roleTier } from "@/lib/roles"
 import { belongsToDomain, countryRule, isFreeMail, isSuppressed } from "@/lib/compliance"
 import { hunterVerifyEmail } from "@/lib/providers/hunter"
@@ -125,6 +125,8 @@ async function verify(ev: Evidence, ctx: SpendContext): Promise<{ status: string
     return { status: result.status, score: result.score, checkedAt: new Date().toISOString() }
   } catch (err) {
     if (err instanceof ProviderError && !err.transient) return { status: "not_checked", score: null, checkedAt: null }
+    // Out of job budget: keep the already-paid reveal and save it unverified rather than losing it.
+    if (err instanceof BudgetExceededError) return { status: "not_checked", score: null, checkedAt: null }
     throw err
   }
 }

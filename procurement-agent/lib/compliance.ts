@@ -53,9 +53,31 @@ export async function suppress(value: string, kind: "email" | "domain", reason: 
   `
 }
 
-/** Does the email belong to the company's domain (or a subdomain of it)? */
+/** Common website prefixes whose parent domain is still the company's own (shop.acme.com → acme.com). */
+const SITE_PREFIX = /^(www\d?|shop|store|en|us|uk|eu|global|int|corp|corporate|home|web|m)\./
+
+/** Domain of a URL ("https://www.acme.com/team" → "acme.com"), or "" when it is not a URL. */
+export function urlHost(url: string | null | undefined) {
+  try {
+    return new URL(url ?? "").hostname.toLowerCase().replace(/^www\d?\./, "")
+  } catch {
+    return ""
+  }
+}
+
+/**
+ * Does the email (or a host name) belong to the company's domain or a subdomain of it?
+ * A parent domain counts only behind a known site prefix: an email at acme.com matches the site
+ * shop.acme.com, but an email at indiamart.com never matches the site acme.indiamart.com.
+ */
 export function belongsToDomain(email: string, domain: string) {
-  const d = emailDomain(email)
-  const base = domain.toLowerCase().replace(/^www\./, "")
-  return d === base || d.endsWith(`.${base}`) || base.endsWith(`.${d}`)
+  const d = email.includes("@") ? emailDomain(email) : email.toLowerCase()
+  if (!d) return false
+  const base = domain.toLowerCase().replace(/^www\d?\./, "")
+  const within = (root: string) => d === root || d.endsWith(`.${root}`)
+  if (within(base)) return true
+  const root = base.replace(SITE_PREFIX, "")
+  // The parent must itself be a real domain, not a bare public suffix such as co.uk or com.au.
+  const bareSuffix = !root.includes(".") || /^(co|com|org|net|ac|gov|edu|ne|or)\.[a-z]{2}$/.test(root)
+  return root !== base && !bareSuffix && within(root)
 }

@@ -1,57 +1,54 @@
-# Outreach dashboard: Sheetal Aromatics
+# Sheetal Aromatics outreach app
 
-A small local web app for running email outreach to buyers. It reads and writes
-`data/outreach-master.xlsx` directly, so the Excel file stays the single record of
-every lead, send, reply and outcome.
+One local program that finds new export buyers every day and tracks the emails you send them.
 
-## Start
+- **Every day at 09:30** it finds up to 20 buyers with a published email, matched to the products they can buy from you. It first looks for emails for companies already on file that have none, then searches for new companies to make up the 20.
+- **The dashboard only lists companies with an email.** Companies without one wait in the workbook until the email finder succeeds.
+- **You send the emails yourself.** In the dashboard, click **Compose**, send from your own mailbox, then click **✓ Sent**.
+- **The Excel workbook stays the single record** of every lead, send, reply and outcome. You can still open it in Excel.
 
-- Double-click **`start-dashboard.bat`**, or run `python server.py` in this folder.
-- Your browser opens **http://localhost:8765**. Leave the black window open while you work.
-- Requirements: Python 3 with `openpyxl` (already installed on this PC: `pip install openpyxl` if not).
+## Open the dashboard
+
+The app starts by itself, hidden, every time you sign in to Windows. Open **http://localhost:8765** in your browser, or double-click **`start-dashboard.bat`**.
 
 ## Daily routine
 
-1. **Ready to email** tab: highest-fit leads first. Click a row to open the lead.
-2. **✉ Compose**: picks the right email for the step (first email, follow-up 1, follow-up 2),
-   with the recommended products, a tracked product link, the country-specific line,
-   your signature, postal address and unsubscribe line. Edit it if you like, then
-   **Open in email app** (or **Copy text**) and send it from your outreach mailbox.
-3. Click **✓ Mark as sent**. This updates Send status, Sequence step, First/Last sent and
-   Owner in the Excel file and logs it in the **Activity** sheet.
-4. **Follow-ups due** tab: everything whose follow-up date (4 days after the last send) has arrived.
-5. When someone answers: **Replied: interested / not now / not interested**. Bounces and
-   unsubscribes have their own buttons; those leads are blocked from further emails.
-6. Use **Outcome**, **Owner** and **Notes** in the lead panel to track samples, quotes and orders.
+1. **Today's leads** shows the leads found this morning (new companies, and older ones whose email was just found), best fit first, with their **target products**. Long lists are split into pages; choose 25, 50 or 100 rows per page at the bottom.
+2. Click **Compose**. The email is written for that company and its products. Use **Open in email app** or **Copy text**, then send it from your mailbox.
+3. Click **✓ Sent**. If you clicked it by mistake, use **Undo** in the message that appears.
+4. **Follow-ups due** lists the leads to email again. A follow-up comes up 4 days after each send, up to 3 emails in total.
+5. When someone answers, open the lead and mark **Replied: interested**, **Not now** or **Not interested**. Track samples, quotes and orders with **Outcome** and **Notes**.
 
-## Good to know
+**Find leads now** at the top runs a search immediately. It takes about 15–25 minutes, and the top bar shows its progress. The **Searches** tab shows the next search, the last result, how many companies still need an email, Hunter's free credits used this month, history, and which product groups are switched on.
 
-- **Excel and the dashboard together:** you can still open the file in Excel, but close it
-  before saving from the dashboard (Excel locks the file; the dashboard will tell you).
-  Changes made in Excel appear in the dashboard when you click ↻ Refresh or return to the tab.
-- **Backups:** before every save a copy goes to `backups/` (last 30 kept).
-- **Guard rails built in:** leads marked "No" for cold email (Germany, Canada) and suppressed
-  leads (bounced, unsubscribed, not interested) can't be marked as sent by accident.
-- **Only research columns are read-only** in the UI; edit those (company data, rules) in Excel.
-- The app listens on `localhost` only, so it isn't reachable from other computers.
-- This folder holds other companies' contact details: don't upload it to a public repo.
+## Built-in guard rails
 
-## Procurement contact agent (optional)
+- Leads in Germany and Canada, and bounced, unsubscribed or not-interested leads, can't be marked as sent.
+- South African leads get one consent-request email only, until they reply yes.
+- The search uses only emails published on the company's own website (or, as a backup, ones Hunter saw published, within the free plan), never guessed ones. It skips HR, privacy and no-reply inboxes, companies already on file, and sanctioned names.
+- A backup is made before every save, and the newest 30 are kept.
+- The app only answers this PC's browser (`127.0.0.1`).
 
-`procurement-agent/` is a separate web app, deployed on Vercel. It finds procurement heads, purchase managers and other buyer contacts at each company and verifies their emails. To connect it:
+## Where things are
 
-1. Deploy the app (see `procurement-agent/README.md`).
-2. Create `agent-sync.json` here: `{"url": "https://your-agent.vercel.app", "token": "<SYNC_API_TOKEN>"}`.
-3. Restart the dashboard. Two buttons appear: **⇪ Push companies** and **⇩ Pull contacts**.
-
-Pulling writes a **Contacts** sheet into the workbook and fills or upgrades Primary emails before any email has been sent. Each lead panel then shows that company's buyer contacts.
-
-## Files
-
-| Path | What it is |
+| What | Where |
 |---|---|
-| `data/outreach-master.xlsx` | The master list (sheets: Dashboard, Mailing List, Products, How to use, Activity) |
-| `server.py` | Local server: reads/writes the workbook (Python standard library + openpyxl) |
-| `static/` | The web interface (HTML, CSS, JavaScript) |
-| `backups/` | Automatic copies before each save |
-| `start-dashboard.bat` | Double-click launcher for Windows |
+| Workbook, run files, logs | `C:\Users\Vidha\SheetalOutreachData\data` (path in `data-location.txt`; outside OneDrive) |
+| Backups | `C:\Users\Vidha\SheetalOutreachData\backups` |
+| Hunter key, agent connection | `C:\Users\Vidha\SheetalOutreachData\secrets.json` and `agent-sync.json` (private; outside OneDrive and git) |
+| App log | `...\data\logs\app.log` |
+| Search settings: daily time, leads per day, markets, product groups switched on | [outreach/crawler/settings.json](outreach/crawler/settings.json). Changes apply to the next search; no restart needed. |
+
+## Commands
+
+```
+python -m outreach                          start the app and open the browser
+python -m outreach status                   next search, product groups switched on
+python -m outreach search --dry-run         run one search without writing the workbook
+python -m unittest discover -s tests -t .   run the tests
+powershell -ExecutionPolicy Bypass -File scripts\install-autostart.ps1 [-Remove]   start at sign-in (or stop)
+```
+
+Requirements: Python 3.12 or later with `openpyxl`, `requests`, `beautifulsoup4` and `lxml`, plus Claude Code signed in. Claude Code runs the web search on your existing Claude plan.
+
+See [PROJECT_OVERVIEW.md](PROJECT_OVERVIEW.md) for how it works inside, and `procurement-agent/` for the optional contact-finding web app.

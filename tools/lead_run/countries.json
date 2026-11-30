@@ -1,0 +1,62 @@
+{
+  "_note": "Country rules for /lead-run. Texts for countries already in the Mailing List are copied from it. 'block' = never target (Germany/Canada cold-email rule, sanctioned countries). 'flag' = text added to Notes. Countries not listed get the default: OK to cold email = Check. General guidance, not legal advice.",
+  "default": {
+    "region": "Other", "ok": "Check", "channel": "Email",
+    "rule": "No country rule on file: check local anti-spam rules before the first email.",
+    "flag": "", "block": ""
+  },
+  "countries": {
+    "United States": {"aliases": ["USA", "US", "U.S.", "United States of America", "America"], "region": "North America", "ok": "Yes",
+      "rule": "CAN-SPAM: truthful subject, physical postal address, working unsubscribe honoured within 10 days."},
+    "United Kingdom": {"aliases": ["UK", "Britain", "Great Britain", "England"], "region": "UK", "ok": "Yes",
+      "rule": "PECR: corporate addresses only (Ltd/PLC). Sole traders/partnerships need consent. Clear opt-out.",
+      "flag": "UK lead: PECR, corporate subscribers only (not sole traders/partnerships); state the data source; clear opt-out."},
+    "Australia": {"region": "Asia-Pacific", "ok": "Yes",
+      "rule": "Spam Act: OK only to conspicuously published business addresses, relevant to their role; identify sender + unsubscribe."},
+    "South Africa": {"region": "Africa", "ok": "Check", "channel": "Email (consent request)",
+      "rule": "POPIA s69: one email only, asking for consent to send offers; no further mail without a yes."},
+    "United Arab Emirates": {"aliases": ["UAE", "U.A.E.", "Emirates", "Dubai"], "region": "Middle East", "ok": "Yes",
+      "rule": "B2B email OK: identify the sender, relevant offer, working unsubscribe."},
+    "Saudi Arabia": {"aliases": ["KSA"], "region": "Middle East", "ok": "Yes",
+      "rule": "B2B email OK: identify the sender, relevant offer, working unsubscribe."},
+
+    "Germany": {"region": "Other", "ok": "No", "channel": "LinkedIn / phone", "block": "Germany is blocked for cold email (UWG §7).",
+      "rule": "No cold email (DE: UWG §7 / CA: CASL need prior consent). Use LinkedIn, phone or trade fairs."},
+    "Canada": {"region": "North America", "ok": "No", "channel": "LinkedIn / phone", "block": "Canada is blocked for cold email (CASL).",
+      "rule": "No cold email (DE: UWG §7 / CA: CASL need prior consent). Use LinkedIn, phone or trade fairs."},
+
+    "Iran": {"block": "Sanctioned country: do not target."},
+    "North Korea": {"aliases": ["DPRK"], "block": "Sanctioned country: do not target."},
+    "Syria": {"block": "Sanctioned country: do not target."},
+    "Cuba": {"block": "Sanctioned country: do not target."},
+    "Russia": {"aliases": ["Russian Federation"], "block": "Sanctioned country: do not target."},
+    "Belarus": {"block": "Sanctioned country: do not target."},
+
+    "Austria": {"region": "EU", "ok": "Yes", "eu": true}, "Belgium": {"region": "EU", "ok": "Yes", "eu": true},
+    "Bulgaria": {"region": "EU", "ok": "Yes", "eu": true}, "Croatia": {"region": "EU", "ok": "Yes", "eu": true},
+    "Cyprus": {"region": "EU", "ok": "Yes", "eu": true}, "Czech Republic": {"aliases": ["Czechia"], "region": "EU", "ok": "Yes", "eu": true},
+    "Denmark": {"region": "EU", "ok": "Yes", "eu": true}, "Estonia": {"region": "EU", "ok": "Yes", "eu": true},
+    "Finland": {"region": "EU", "ok": "Yes", "eu": true}, "France": {"region": "EU", "ok": "Yes", "eu": true},
+    "Greece": {"region": "EU", "ok": "Yes", "eu": true}, "Hungary": {"region": "EU", "ok": "Yes", "eu": true},
+    "Ireland": {"region": "EU", "ok": "Yes", "eu": true}, "Italy": {"region": "EU", "ok": "Yes", "eu": true},
+    "Latvia": {"region": "EU", "ok": "Yes", "eu": true}, "Lithuania": {"region": "EU", "ok": "Yes", "eu": true},
+    "Luxembourg": {"region": "EU", "ok": "Yes", "eu": true}, "Malta": {"region": "EU", "ok": "Yes", "eu": true},
+    "Netherlands": {"aliases": ["Holland", "The Netherlands"], "region": "EU", "ok": "Yes", "eu": true},
+    "Poland": {"region": "EU", "ok": "Yes", "eu": true}, "Portugal": {"region": "EU", "ok": "Yes", "eu": true},
+    "Romania": {"region": "EU", "ok": "Yes", "eu": true}, "Slovakia": {"region": "EU", "ok": "Yes", "eu": true},
+    "Slovenia": {"region": "EU", "ok": "Yes", "eu": true}, "Spain": {"region": "EU", "ok": "Yes", "eu": true},
+    "Sweden": {"region": "EU", "ok": "Yes", "eu": true},
+
+    "Switzerland": {"region": "Europe (non-EU)", "flag": "Europe (non-EU) lead: treat like GDPR (state the data source, one-click opt-out) and check local rules."},
+    "Norway": {"region": "Europe (non-EU)", "flag": "Europe (non-EU) lead: treat like GDPR (state the data source, one-click opt-out) and check local rules."},
+    "Türkiye": {"aliases": ["Turkey", "Turkiye"], "region": "Europe (non-EU)"},
+    "Qatar": {"region": "Middle East"}, "Oman": {"region": "Middle East"}, "Kuwait": {"region": "Middle East"},
+    "Bahrain": {"region": "Middle East"}, "Israel": {"region": "Middle East"}, "Egypt": {"region": "Africa"},
+    "Japan": {"region": "Asia-Pacific"}, "South Korea": {"aliases": ["Korea", "Republic of Korea", "Rep. of Korea"], "region": "Asia-Pacific"},
+    "Singapore": {"region": "Asia-Pacific"}, "Malaysia": {"region": "Asia-Pacific"}, "Indonesia": {"region": "Asia-Pacific"},
+    "Thailand": {"region": "Asia-Pacific"}, "Vietnam": {"aliases": ["Viet Nam"], "region": "Asia-Pacific"},
+    "Philippines": {"region": "Asia-Pacific"}, "New Zealand": {"region": "Asia-Pacific"}, "China": {"region": "Asia-Pacific"},
+    "Brazil": {"region": "Latin America"}, "Mexico": {"region": "Latin America"}, "Argentina": {"region": "Latin America"},
+    "Chile": {"region": "Latin America"}, "Colombia": {"region": "Latin America"}, "Peru": {"region": "Latin America"}
+  }
+}

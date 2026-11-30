@@ -10,12 +10,18 @@ import { FatalError } from "workflow"
 export async function enrichCompaniesWorkflow(jobId: number, concurrency: number) {
   "use workflow"
 
-  const companyIds = await loadPendingCompanies(jobId)
-  for (let i = 0; i < companyIds.length; i += concurrency) {
-    const batch = companyIds.slice(i, i + concurrency)
-    await Promise.all(batch.map((companyId) => enrichCompany(jobId, companyId)))
+  let companyIds: string[] = []
+  try {
+    companyIds = await loadPendingCompanies(jobId)
+    for (let i = 0; i < companyIds.length; i += concurrency) {
+      const batch = companyIds.slice(i, i + concurrency)
+      // allSettled: one company that keeps failing must not stop the rest of the job.
+      await Promise.allSettled(batch.map((companyId) => enrichCompany(jobId, companyId)))
+    }
+  } finally {
+    // Always close the job, or it stays "running" and blocks every new job.
+    await completeJob(jobId)
   }
-  await completeJob(jobId)
   return { jobId, companies: companyIds.length }
 }
 

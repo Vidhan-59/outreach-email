@@ -1,0 +1,214 @@
+{
+  "_note": "Settings for the daily lead search inside the outreach app. Edits apply on the next search (no restart). A product cluster is searched only when 'enabled' is true: turn one on after clearing its 'before_running' checks in tools/lead_run/clusters.json. Free: discovery uses Claude Code on your existing plan, the crawl is plain HTTP, MX checks are DNS.",
+  "schedule": {
+    "enabled": true,
+    "daily_time": "09:30"
+  },
+  "daily_target": 20,
+  "email_finder": {
+    "_note": "First step of every search: find emails for companies already on file that have none. Each one found counts toward daily_target. Hunter is used only within the free plan: at most monthly_cap searches a month, always leaving keep_in_reserve credits for the procurement agent.",
+    "enabled": true,
+    "max_per_run": 30,
+    "max_tries": 3,
+    "retry_days": 7,
+    "max_pages_per_site": 12,
+    "web_search": true,
+    "web_search_batch": 15,
+    "web_search_timeout_minutes": 20,
+    "hunter": {
+      "enabled": true,
+      "monthly_cap": 25,
+      "keep_in_reserve": 10,
+      "min_confidence": 70
+    }
+  },
+  "min_score": 50,
+  "candidates_per_market": 18,
+  "markets_per_run": 2,
+  "discovery_timeout_minutes": 40,
+  "markets": [
+    "United States",
+    "United Kingdom",
+    "United Arab Emirates",
+    "Saudi Arabia",
+    "Australia",
+    "Netherlands",
+    "France",
+    "Spain",
+    "Italy",
+    "Belgium",
+    "Poland",
+    "Ireland",
+    "Sweden",
+    "Denmark",
+    "Portugal",
+    "Austria"
+  ],
+  "clusters": {
+    "C01": {
+      "enabled": true
+    },
+    "C02": {
+      "enabled": true
+    },
+    "C03": {
+      "enabled": false,
+      "waiting_for": "Confirm which pharma grades (USP/BP/EP) Sheetal can document."
+    },
+    "C04": {
+      "enabled": false,
+      "waiting_for": "Confirm Sandalwood Oil source/export status, Methyl Eugenol permitted uses, and origin of oils not grown in India.",
+      "exclude_products": [
+        "Sandalwood Oil"
+      ]
+    },
+    "C05": {
+      "enabled": false,
+      "waiting_for": "Confirm controlled-precursor status of Diphenyl Acetonitrile and Dimethyl Isopropyl Chloride Hydrochloride.",
+      "exclude_products": [
+        "Diphenyl Acetonitrile",
+        "Dimethyl Isopropyl Chloride Hydrochloride"
+      ]
+    },
+    "C06": {
+      "enabled": false,
+      "waiting_for": "Confirm competitive pricing and food-grade documentation."
+    },
+    "C07": {
+      "enabled": false,
+      "waiting_for": "Confirm Iodine export rules (US DEA List I) and Sodium Metal dangerous-goods shipping.",
+      "exclude_products": [
+        "Iodine",
+        "Sodium Metal"
+      ]
+    },
+    "C08": {
+      "enabled": false,
+      "waiting_for": "Confirm you can offer per-lot heavy metal, microbial and pesticide reports for US buyers.",
+      "exclude_products_eu": [
+        "Ashwagandha",
+        "Ashwagandha Powder",
+        "Shilajit Powder"
+      ]
+    }
+  },
+  "category_keywords": {
+    "C01": [
+      "fragrance",
+      "flavour",
+      "flavor",
+      "perfume",
+      "perfumery",
+      "aroma chemical",
+      "aroma chemicals",
+      "fragrance compound",
+      "essential oils"
+    ],
+    "C02": [
+      "phase transfer",
+      "quaternary ammonium",
+      "fine chemical",
+      "fine chemicals",
+      "api",
+      "active pharmaceutical",
+      "agrochemical",
+      "custom synthesis",
+      "cdmo",
+      "intermediates"
+    ],
+    "C03": [
+      "oral care",
+      "toothpaste",
+      "mouthwash",
+      "topical analgesic",
+      "pain relief",
+      "cough",
+      "dental",
+      "pharmaceutical excipient"
+    ],
+    "C04": [
+      "essential oil",
+      "essential oils",
+      "aromatherapy",
+      "fragrance",
+      "flavour",
+      "flavor",
+      "natural extracts"
+    ],
+    "C05": [
+      "active pharmaceutical",
+      "api",
+      "generic",
+      "cdmo",
+      "contract manufacturing",
+      "fine chemical",
+      "intermediates"
+    ],
+    "C06": [
+      "food ingredients",
+      "preservative",
+      "preservatives",
+      "bakery",
+      "beverage",
+      "excipient",
+      "feed additive"
+    ],
+    "C07": [
+      "antifreeze",
+      "denaturant",
+      "household chemicals",
+      "glass",
+      "electronics",
+      "metallurgy",
+      "antiseptic",
+      "organic synthesis"
+    ],
+    "C08": [
+      "ayurvedic",
+      "ayurveda",
+      "botanical",
+      "botanicals",
+      "herbal",
+      "supplement",
+      "supplements",
+      "nutraceutical",
+      "superfood",
+      "herbal tea",
+      "extracts"
+    ]
+  },
+  "crawl": {
+    "respect_robots": false,
+    "max_pages_per_site": 8,
+    "max_seconds_per_site": 60,
+    "delay_seconds": 1.5,
+    "timeout_seconds": 15,
+    "max_bytes": 2000000,
+    "parallel_sites": 6
+  },
+  "skip_domains": [
+    "alibaba.com",
+    "indiamart.com",
+    "tradeindia.com",
+    "made-in-china.com",
+    "linkedin.com",
+    "facebook.com",
+    "instagram.com",
+    "amazon.com",
+    "europages.com",
+    "kompass.com",
+    "yellowpages.com",
+    "wikipedia.org",
+    "zoominfo.com",
+    "dnb.com",
+    "bloomberg.com",
+    "crunchbase.com",
+    "thomasnet.com",
+    "globalspec.com",
+    "chemicalbook.com",
+    "echemi.com",
+    "lookchem.com",
+    "guidechem.com",
+    "molbase.com"
+  ]
+}

@@ -6,7 +6,7 @@ Pull: fetches the contacts the agent found (GET /api/sync/contacts), writes them
       verified buyer contact, and marks emails suppressed in the agent as Unsubscribed.
 
 Configure with environment variables AGENT_URL and AGENT_TOKEN, or a file
-agent-sync.json next to server.py: {"url": "https://your-agent.vercel.app", "token": "..."}
+agent-sync.json in the project folder: {"url": "https://your-agent.vercel.app", "token": "..."}
 (the token is the agent's SYNC_API_TOKEN; keep the file private).
 """
 import datetime as dt
@@ -15,11 +15,10 @@ import json
 import os
 import urllib.error
 import urllib.request
-from pathlib import Path
 
 from openpyxl.styles import Font, PatternFill
 
-ROOT = Path(__file__).resolve().parent
+from .. import paths
 CONTACTS_SHEET = "Contacts"
 CONTACT_COLUMNS = ["Company ID", "Company", "Name", "Title", "Role", "Email", "Verification", "OK to cold email",
                    "Country", "Why this person", "Email source", "Source page", "Compliance note", "Collected",
@@ -32,7 +31,7 @@ PUSH_FIELDS = {"ID": "id", "Company": "name", "Website": "website", "Country": "
 def config():
     url = os.environ.get("AGENT_URL")
     token = os.environ.get("AGENT_TOKEN")
-    cfg_file = ROOT / "agent-sync.json"
+    cfg_file = paths.AGENT_SYNC_FILE
     if (not url or not token) and cfg_file.exists():
         data = json.loads(cfg_file.read_text(encoding="utf-8"))
         url, token = url or data.get("url"), token or data.get("token")
@@ -91,6 +90,20 @@ def _sha(value):
     return hashlib.sha256(value.strip().lower().encode()).hexdigest()
 
 
+def _next_action_after_contact(current, channel):
+    """Next action once the agent has supplied an email. Only "we have no email" steps become ready:
+    a human decision such as "Review fit before contacting" is kept, and consent-request leads keep
+    their consent-only label."""
+    current = str(current or "").strip()
+    if current.startswith("Review fit"):
+        return current
+    if channel == "Email (consent request)":
+        return "Ready to email: consent request only"
+    if current.startswith("Ready to email"):
+        return current
+    return "Ready to email"
+
+
 def apply_pull(wb, payload, headers_fn, activity_fn):
     """Writes agent contacts into the workbook. Returns a summary dict. Caller saves the workbook."""
     contacts = payload.get("contacts", [])
@@ -138,14 +151,17 @@ def apply_pull(wb, payload, headers_fn, activity_fn):
         found = by_company.get(lead_id)
         if not found:
             continue
-        best = sorted(found, key=lambda c: (not c.get("email_allowed"), c.get("role_tier") or 9,
-                                            c.get("verification_status") != "valid"))[0]
+        # Only contacts we may email and whose address checked out can become the Primary email.
+        usable = [c for c in found if c.get("email_allowed") and c.get("verification_status") in ("valid", "accept_all")]
+        if not usable:      # still listed in the Contacts sheet and the lead drawer, never offered as an address
+            continue
+        best = sorted(usable, key=lambda c: (c.get("role_tier") or 9, c.get("verification_status") != "valid"))[0]
         # Upgrade a generic inbox (info@, sales@) to a named buyer, but never mid-sequence.
         generic = str(cell("Email type").value or "").startswith("Role / generic")
         not_started = (cell("Send status").value or "Not sent") == "Not sent"
         upgrade = bool(primary) and generic and not_started and (best.get("role_tier") or 9) in (1, 2) \
             and best.get("verification_status") in ("valid", "accept_all") and best["email"] != primary
-        others = [c["email"] for c in found if c["email"] != (best["email"] if upgrade or not primary else primary)]
+        others = [c["email"] for c in usable if c["email"] != (best["email"] if upgrade or not primary else primary)]
         if upgrade:
             others.insert(0, primary)
         existing_other = cell("Other emails found").value or ""
@@ -159,7 +175,8 @@ def apply_pull(wb, payload, headers_fn, activity_fn):
         cell("Mail server check").value = best.get("verification_status")
         cell("Email found on").value = best.get("source_url") or f"Agent ({best.get('email_source')})"
         if "Next action" in h and cell("OK to cold email").value != "No":
-            cell("Next action").value = "Ready to email"
+            cell("Next action").value = _next_action_after_contact(cell("Next action").value, cell("Channel").value
+                                                                   if "Channel" in h else None)
         act.append([now, lead_id, cell("Company").value,
                     "Primary email upgraded by agent" if upgrade else "Contact added by agent",
                     f"{best.get('full_name') or ''} {best.get('title') or ''} <{best['email']}>".strip()])

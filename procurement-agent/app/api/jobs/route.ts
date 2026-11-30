@@ -33,7 +33,11 @@ export const POST = userRoute(async (request, user) => {
   const running = (await sql()`SELECT id FROM jobs WHERE status IN ('queued', 'running') LIMIT 1`) as { id: string }[]
   if (running[0]) throw new BadRequest(`Job #${running[0].id} is still running. Wait for it or cancel it first.`)
 
-  const { jobId, total } = await createJob(user, parsed.data.scope, parsed.data.companyIds)
+  const { jobId, total } = await createJob(user, parsed.data.scope, parsed.data.companyIds).catch((err) => {
+    // jobs_one_active_idx: another job was started between the check above and this insert.
+    if ((err as { code?: string } | null)?.code === "23505") throw new BadRequest("Another job has just started. Wait for it or cancel it first.")
+    throw err
+  })
   if (!jobId) throw new BadRequest("No companies match: nothing to do.")
   try {
     const run = await start(enrichCompaniesWorkflow, [jobId, env().COMPANY_CONCURRENCY])

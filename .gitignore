@@ -8,3 +8,6 @@ procurement-agent/node_modules/
 procurement-agent/.next/
 procurement-agent/.env*
 !procurement-agent/.env.example
+
+# machine-specific path of the data folder (kept outside OneDrive)
+data-location.txt

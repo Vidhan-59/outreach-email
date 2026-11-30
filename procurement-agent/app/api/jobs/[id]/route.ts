@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server"
 import { BadRequest, userRoute } from "@/lib/api"
-import { audit, sql } from "@/lib/db"
-import { jobProgress } from "@/lib/jobs"
+import { audit } from "@/lib/db"
+import { cancelJob, jobProgress } from "@/lib/jobs"
 
 type Ctx = { params: Promise<{ id: string }> }
 
@@ -16,9 +16,10 @@ export const GET = userRoute<Ctx>(async (_request, _user, { params }) => {
 /** { action: "cancel" }: remaining companies are skipped; ones already running finish. */
 export const POST = userRoute<Ctx>(async (request, user, { params }) => {
   const id = Number((await params).id)
+  if (!Number.isInteger(id)) throw new BadRequest("Bad job id")
   const body = (await request.json().catch(() => ({}))) as { action?: string }
   if (body.action !== "cancel") throw new BadRequest("Unknown action")
-  await sql()`UPDATE jobs SET status = 'cancelled' WHERE id = ${id} AND status IN ('queued', 'running')`
-  await audit(user, "job.cancel", { jobId: id })
-  return NextResponse.json({ ok: true })
+  const cancelled = await cancelJob(id)
+  await audit(user, "job.cancel", { jobId: id, cancelled })
+  return NextResponse.json({ ok: true, cancelled })
 })

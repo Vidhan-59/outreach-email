@@ -150,11 +150,36 @@ export async function finishJob(jobId: number) {
       finished_at = now()
     WHERE id = ${jobId}
   `
-  // Anything left pending (e.g. cancelled mid-run) goes back to a neutral state.
+  // Anything left pending (cancelled mid-run, or a step that gave up) goes back to a neutral state,
+  // so the "missing" scope picks those companies up again next time.
   await sql()`
     UPDATE companies SET status = 'new', updated_at = now()
     WHERE id IN (SELECT company_id FROM job_items WHERE job_id = ${jobId} AND status IN ('pending', 'running'))
   `
+  await sql()`
+    UPDATE job_items SET
+      status = CASE WHEN (SELECT status FROM jobs WHERE id = ${jobId}) = 'cancelled' THEN 'skipped' ELSE 'failed' END,
+      error = COALESCE(error, 'Did not finish'), finished_at = now()
+    WHERE job_id = ${jobId} AND status IN ('pending', 'running')
+  `
+}
+
+/** Cancels a job: companies not started yet are skipped and released at once; running ones finish. */
+export async function cancelJob(jobId: number) {
+  const rows = (await sql()`
+    UPDATE jobs SET status = 'cancelled', finished_at = COALESCE(finished_at, now())
+    WHERE id = ${jobId} AND status IN ('queued', 'running') RETURNING id
+  `) as unknown[]
+  if (!rows.length) return false
+  await sql()`
+    UPDATE companies SET status = 'new', updated_at = now()
+    WHERE id IN (SELECT company_id FROM job_items WHERE job_id = ${jobId} AND status = 'pending')
+  `
+  await sql()`
+    UPDATE job_items SET status = 'skipped', summary = 'Job cancelled', finished_at = now()
+    WHERE job_id = ${jobId} AND status = 'pending'
+  `
+  return true
 }
 
 export async function jobProgress(jobId: number) {

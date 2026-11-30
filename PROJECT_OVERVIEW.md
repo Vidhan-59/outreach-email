@@ -4,108 +4,104 @@ This page explains how the project fits together: what each part does, how data 
 
 ## What the project is for
 
-Sheetal Aromatics (Ahmedabad, India, est. 2005) supplies and exports raw materials: aromatic chemicals, pharma intermediates, essential oils, botanical powders and food and pharma ingredients. This project supports cold-email outreach to B2B buyers (manufacturers, formulators, distributors and importers) and has two parts:
+Sheetal Aromatics (Ahmedabad, India, est. 2005) supplies and exports raw materials: aromatic chemicals, pharma intermediates, essential oils, botanical powders and food and pharma ingredients. This project supports cold-email outreach to B2B buyers (manufacturers, formulators, distributors and importers):
 
-1. **Outreach dashboard** (this folder): a local web app over one Excel workbook. Team members (owners: Shailesh, Vidhan) use it to pick leads, compose emails, record sends, replies and outcomes, and keep follow-ups on schedule.
-2. **Procurement contact agent** (`procurement-agent/`): a separate Next.js app deployed on Vercel. For each target company it finds the people who buy or specify raw materials and verifies their work emails. The dashboard pushes companies to the agent and pulls the contacts back into the workbook.
+1. **Outreach app** (`outreach/`, this folder): one local program. Every day it finds up to 20 new buyers with a published email and their target products, and adds them to the Excel workbook. Team members (owners: Shailesh, Vidhan) use its dashboard to compose emails, record sends, replies and outcomes, and keep follow-ups on schedule. Emails are sent manually from their own mailbox.
+2. **Procurement contact agent** (`procurement-agent/`, optional): a separate Next.js app (Neon Postgres, Hunter) that finds named buyers at a company. The dashboard can push companies to it and pull contacts back.
+3. **`/lead-run`** (`tools/lead_run/`): a manual Claude Code research command. Its rules files (clusters, countries, sanctions, duplicate check, claim check) are shared with the app's daily search.
 
 ```
-┌──────────────────────────── Local PC ────────────────────────────┐        ┌───────────── Vercel ─────────────┐
-│                                                                  │        │                                  │
-│  Browser UI (static/)  ⇄  server.py (127.0.0.1:8765)             │ push   │  procurement-agent (Next.js 16)  │
-│                              │        │                          │ ─────▶ │   /api/sync/companies            │
-│                              │        └─ agent_sync.py ──────────┼────────┤   /api/sync/contacts             │
-│                              ▼                                   │ ◀───── │                                  │
-│                data/outreach-master.xlsx                         │ pull   │  Vercel Workflow: 1 step/company │
-│       (Mailing List, Activity, Contacts, Products, ...)          │        │  Apollo → Prospeo → Hunter       │
-│                backups/ (last 30 copies)                         │        │  (optional Claude + Firecrawl)   │
-└──────────────────────────────────────────────────────────────────┘        │  Neon Postgres                   │
-                                                                            └──────────────────────────────────┘
+┌──────────────────────────────── This PC ─────────────────────────────────┐
+│  starts at sign-in (scheduled task "Sheetal Outreach", pythonw, hidden)  │
+│                                                                          │
+│  python -m outreach ─┬─ web/server.py  127.0.0.1:8765 ⇄ browser dashboard │
+│                      ├─ scheduler.py   daily 09:30 / "Find leads now"     │
+│                      │     └─ crawler/pipeline.py                         │
+│                      │          discover (headless Claude Code, own plan) │
+│                      │          → checks (tools/lead_run rules)           │
+│                      │          → crawl company sites → match → score     │
+│                      └─ workbook.py / leads.py (one lock, backups)        │
+│                                   │                                       │
+│        C:\Users\Vidha\SheetalOutreachData\data\outreach-master.xlsx       │
+│        (Mailing List, Activity, Products, ...)  + runs\, logs\, backups\  │
+└──────────────────────────────────────────────────────────────────────────┘
+          optional: integrations/agent_sync.py ⇄ procurement-agent (Neon)
 ```
 
 ---
 
-## Part 1: Outreach dashboard (local)
+## Part 1: Outreach app (`outreach/`)
 
-### Design principle
+### Design principles
 
-**The Excel workbook is the only source of truth.** The server has no database. Every request re-reads `data/outreach-master.xlsx`, and every UI change is written straight back to it. Users can still edit the file in Excel; the UI picks up those edits on refresh or when the browser tab regains focus.
+- **The Excel workbook is the only source of truth.** There is no app database. Every request reads `outreach-master.xlsx`, and every change is written back to it. Users can still edit the file in Excel; the dashboard picks up their edits on refresh or when the tab regains focus.
+- **One process.** The web dashboard and the daily search run in the same program, so all writes share one lock and two searches never run at once.
+- **Sending is manual.** The app composes emails and records sends; it never sends email itself.
+- **₹0.** Discovery uses Claude Code on the existing Claude plan (`ANTHROPIC_API_KEY` is removed from its environment, so it can't bill the API). The crawl is plain HTTP and MX checks are DNS lookups.
 
-### Files
+### Code layout
 
 | Path | Role |
 |---|---|
-| [server.py](server.py) | HTTP server on the Python standard library (`ThreadingHTTPServer`) plus `openpyxl`. Reads and writes the workbook, serves `static/`, exposes a small JSON API. |
-| [agent_sync.py](agent_sync.py) | Client for the Vercel agent: pushes companies, pulls contacts, writes the `Contacts` sheet, fills or upgrades Primary emails and applies suppressions. |
-| [static/index.html](static/index.html), [static/app.js](static/app.js), [static/styles.css](static/styles.css) | Plain HTML, CSS and JavaScript UI with no build step: tabs, filters, KPI tiles, lead drawer, compose dialog and activity log. |
-| [start-dashboard.bat](start-dashboard.bat) | Windows double-click launcher (`python server.py`). |
-| `data/outreach-master.xlsx` | The master workbook. Git-ignored. |
-| `backups/` | A timestamped copy is made before every save; the newest 30 are kept. Git-ignored. |
-| `agent-sync.json` | Agent URL and sync token. Private and git-ignored. Its presence turns on the Push and Pull buttons. |
+| [outreach/\_\_main\_\_.py](outreach/__main__.py) | Command line: `serve` (default), `search`, `status`. Logging goes to `data/logs/app.log`. If the app is already running, it just opens the browser. |
+| [outreach/paths.py](outreach/paths.py) | Where the code, data folder (`data-location.txt`), backups and logs are. |
+| [outreach/workbook.py](outreach/workbook.py) | `MasterWorkbook.edit()`: one lock, backup before saving (newest 30 kept), atomic swap, retry if the file changed on disk, and `WorkbookLocked` (HTTP 423) while Excel holds the file. Also the schema upgrade (`Added on` and `Lead source` columns, ranges extended to row 5000) and `append_leads`. |
+| [outreach/leads.py](outreach/leads.py) | Lead rules: statuses, the 3-step sequence, follow-up dates, editable fields, and guard rails. |
+| [outreach/scheduler.py](outreach/scheduler.py) | Runs the search daily at `schedule.daily_time`. If the PC was off at that time, it runs after start-up. Also "Find leads now", one search at a time, live progress. |
+| [outreach/crawler/](outreach/crawler/) | `pipeline.py` (one search, step by step), `discover.py` (headless Claude), `crawl.py` (site crawler), `match.py` (product matching), `rules.py` (email choice and scoring), `leadrun.py` (bridge to `tools/lead_run`), `settings.json`. |
+| [outreach/web/server.py](outreach/web/server.py), [outreach/web/static/](outreach/web/static/) | JSON API and the dashboard page (plain HTML, CSS and JavaScript; no build step). |
+| [outreach/integrations/agent_sync.py](outreach/integrations/agent_sync.py) | Optional procurement-agent push and pull. It is on only when `agent-sync.json` exists (beside the data folder). |
+| [tests/](tests/) | `python -m unittest discover -s tests -t .`: email rules, parsing, product matching, lead rules, workbook writes and the scheduler. |
+| [scripts/install-autostart.ps1](scripts/install-autostart.ps1), [start-dashboard.bat](start-dashboard.bat) | Start at sign-in, or start by hand. |
 
 ### Workbook layout
 
-Sheets: `Dashboard`, `Mailing List` (about 175 leads), `Products`, `How to use`, `Activity` (created on first write) and `Contacts` (created by the first agent pull).
+Sheets: `Dashboard`, `Mailing List`, `Products`, `How to use`, `Activity` (one row per action) and `Contacts` (created by an agent pull).
 
-`Mailing List` columns fall into three groups:
+`Mailing List` columns:
 
-- **Research (read-only in the UI):** ID (e.g. `SA-001`), Segment, Company, Website, Country, Region, City, State / region, Industry, Employees, Buyer type, Fit (1-5), Email type, Mail server check, Other emails found, Email found on, Website check, Phone, LinkedIn, Channel, Email rule (country), Next action, Recommended products, Product link 1/2, Pitch notes, Apollo account ID, Company description, Next follow-up (an Excel formula).
-- **Tracking (editable in the UI, the `EDITABLE` set in `server.py`):** Primary email, Send status, Sequence step, First sent, Last sent, Replied?, Reply date, Outcome, Owner, Notes, OK to cold email.
-- **Computed by the server:** `Next follow-up` is recomputed by the same rule as the Excel formula: Last sent + 4 days, while the status starts with "Sent", there has been no reply and the step is below 3.
+- **Research (read-only in the app):** ID (`SA-001`…), Segment (product group), Company, Website, Country, Region, City, Industry, Employees, Buyer type, Fit (1-5), Email type, Mail server check, Other emails found, Email found on, Phone, OK to cold email, Channel, Email rule (country), Next action, **Recommended products** (the target products), Product link 1/2, Pitch notes, Company description, **Added on**, **Lead source**.
+- **Tracking (editable, `EDITABLE` in `leads.py`):** Primary email, Send status, Sequence step, First sent, Last sent, Replied?, Reply date, Outcome, Owner, Notes, OK to cold email.
+- **Computed:** `Next follow-up` is Last sent + 4 days, while the status starts with "Sent", there has been no reply, and the step is below 3. Consent-request leads never get a follow-up.
 
-### Lead lifecycle
+### Lead lifecycle and guard rails
 
 ```
-Not sent ─▶ (Queued) ─▶ Sent - step 1 ─▶ Sent - follow-up 1 ─▶ Sent - follow-up 2
-                              │                  │                     │
-                              └────── Replied - interested / not now / not interested
-                                       Bounced · Unsubscribed · Do not email
+Not sent ─▶ Sent - step 1 ─▶ Sent - follow-up 1 ─▶ Sent - follow-up 2
+                  └──────── Replied - interested / not now / not interested · Bounced · Unsubscribed · Do not email
 ```
 
-- **Mark as sent** increments `Sequence step` (capped at 3), sets `Send status`, `Last sent`, `First sent` (first send only) and `Owner`.
-- **Suppressed statuses:** `Bounced`, `Unsubscribed`, `Do not email` and `Replied - not interested`. The server refuses to mark these leads as sent.
-- **Country rule:** leads with `OK to cold email = No` (Germany and Canada) also can't be marked as sent. They appear under the **LinkedIn / phone** tab instead.
-- **Outcome** values track the sales pipeline: Sample requested, Specs/COA sent, Quoted, Trial order, Regular buyer, Lost - price, Lost - other, Not a fit.
-- Every write appends a row to the `Activity` sheet: timestamp, ID, company, action and details.
+**Mark sent** is refused for:
+- leads with no email;
+- leads with `OK to cold email = No` (Germany, Canada);
+- suppressed statuses (Bounced, Unsubscribed, Do not email, Replied - not interested);
+- a second email to a POPIA consent-request lead before they reply yes.
 
-### UI views (tabs in `app.js` → `VIEWS`)
+The research columns can't be edited from the app.
 
-Ready to email · Follow-ups due · In sequence · Replies · Needs research (no email yet) · LinkedIn / phone · All leads · Activity log.
+### Dashboard views
 
-**Compose** builds the email in the browser from `template()` in `app.js`. It picks one of three sequence steps, or a consent-request variant when `Channel = "Email (consent request)"`. The email includes recommended products, the tracked product link, a country-specific line (US test reports, Halal for Gulf/SE Asia), a source line for European leads, the sender's signature, the postal address and an unsubscribe line. Sending happens in the user's own mail app (`mailto:` or copy and paste). The dashboard does **not** send email itself.
+Only companies **with an email** are listed; those without one stay in the workbook and are handed to the email finder (Part 4). Every list is paginated (25, 50 or 100 rows per page, remembered per browser; Activity is paged by the server).
 
-### Local API (`server.py`)
+**Today's leads** (added today, or an older company whose email was found today, with their target products), **Ready to send**, **Follow-ups due**, **In sequence**, **Replies**, **All leads**, **Searches** (next and last search, history, product groups on or off), **Activity**. Each row has **Compose** (the email for the step, with the company's products, tracked link, country line, signature, address and unsubscribe line) and **✓ Sent** (with Undo).
+
+### Local API (`outreach/web/server.py`)
 
 | Method & path | Purpose |
 |---|---|
-| `GET /api/data` | All leads plus columns, dropdown options, file modified time and whether agent sync is configured. |
-| `GET /api/activity` | The newest 300 Activity rows. |
-| `POST /api/update` | `{id, changes, label}`: edit editable fields for one lead. |
-| `POST /api/action` | `{id, action}` where action ∈ `sent`, `replied-interested`, `replied-not-now`, `replied-not-interested`, `bounced`, `unsubscribed`, `queued`, `reset`. |
-| `POST /api/agent/push` | Send Mailing List companies (those with a website) to the agent. |
-| `POST /api/agent/pull` | Fetch the agent's contacts and write them into the workbook. |
+| `GET /api/health` | App id and version. |
+| `GET /api/data` | All leads, columns, dropdown options. |
+| `GET /api/activity` | Newest 300 Activity rows. |
+| `GET /api/search`, `GET /api/search/history` | Search status (progress, last result, next run, product groups) and past searches. |
+| `POST /api/update` `{id, changes, label}` | Edit tracking fields. |
+| `POST /api/action` `{id, action, owner?}` | `sent`, `replied-interested`, `replied-not-now`, `replied-not-interested`, `bounced`, `unsubscribed`, `queued`, `reset`. |
+| `POST /api/search/run` | Start a search now (409 if one is running). |
+| `POST /api/agent/push`, `POST /api/agent/pull` | Optional agent sync. |
 
-### Safety and robustness
-
-- Binds to `127.0.0.1` only. POST requests from any origin other than localhost are rejected (CSRF guard).
-- One global lock serialises writes. Saves go to a temporary file, then a backup is made, then `os.replace` swaps the file in.
-- If Excel has the file open, the save hits a `PermissionError` and the API returns **423** with a "close it in Excel" message.
-- Static file serving is confined to `static/` (path-traversal check).
-
-### Running it
-
-```
-python server.py               # opens http://localhost:8765
-python server.py --no-browser
-```
-
-| Environment variable | Default | Use |
-|---|---|---|
-| `OUTREACH_XLSX` | `data/outreach-master.xlsx` | Point at a test workbook. Its backups then go next to that file. |
-| `PORT` | `8765` | Server port. |
-| `AGENT_URL`, `AGENT_TOKEN` | from `agent-sync.json` | Agent connection. |
-
-Requires Python 3 and `openpyxl`.
+**Security:**
+- The server binds to `127.0.0.1` only.
+- Requests are refused unless both `Host` and `Origin` are localhost. This blocks CSRF and DNS rebinding.
+- Static files are served only from `outreach/web/static/`.
 
 ---
 
@@ -181,7 +177,7 @@ npm run db:migrate
 npm run dev                    # http://localhost:3000
 ```
 
-The local `agent-sync.json` currently points at `http://localhost:3000`, so Push and Pull talk to a locally running agent. To use the deployed agent, change the URL to the Vercel deployment.
+`agent-sync.json` (in `C:\Users\Vidha\SheetalOutreachData`) currently points at `http://localhost:3000`, so Push and Pull talk to a locally running agent. To use the deployed agent, change the URL to the Vercel deployment.
 
 ---
 
@@ -200,8 +196,73 @@ Each change is logged in `Activity`. The lead drawer in the UI shows that compan
 
 ---
 
+## Part 3: Lead research (`/lead-run`, free)
+
+A Claude Code command that finds new buyer leads for one product cluster at a time and writes them to a review file. It uses only free sources and never sends emails, writes to the master workbook or runs automatically. Run it by hand, for example `/lead-run aromatic-chemicals USA UAE`.
+
+| Path | Role |
+|---|---|
+| [.claude/commands/lead-run.md](.claude/commands/lead-run.md) | The command: rules, steps, research brief, lead JSON schema. |
+| [tools/lead_run/clusters.json](tools/lead_run/clusters.json) | Product clusters (C01–C08), run order, proposed HS codes (HS_UNVERIFIED), and checks to clear before a run. |
+| [tools/lead_run/countries.json](tools/lead_run/countries.json) | Country email rules. Germany, Canada and sanctioned countries are blocked; EU/UK leads are flagged. |
+| [tools/lead_run/comtrade.py](tools/lead_run/comtrade.py) | Ranks importing countries for a cluster (free UN Comtrade API). |
+| [tools/lead_run/finalize.py](tools/lead_run/finalize.py) | Validates, dedupes, MX-checks, screens sanctions lists, checks opening lines, scores, and writes `data/leads-<cluster>-<date>.xlsx`. |
+| [tools/lead_run/spotcheck.py](tools/lead_run/spotcheck.py) | Re-opens a sample of sources to confirm what each lead claims. |
+
+Run data stays in git-ignored `data/`: `data/runs/*.json` (research), `data/runs/run-log.csv` (what ran where), and `data/cache/` (sanctions lists).
+
+---
+
+## Part 4: Daily lead search (inside the app, `outreach/crawler/`)
+
+It runs at 09:30 every day, or when someone clicks **Find leads now**. Each search produces up to 20 leads with a published email: first by finding emails for companies already on file, then new export buyers as `Not sent` leads (`Lead source = Daily crawler`, `Added on = today`).
+
+0. **Emails for companies on file (first priority, [emailfind.py](outreach/crawler/emailfind.py)):** companies with no email (and not blocked, suppressed or `OK to cold email = No`), best fit first, up to 30 per search, at most 3 tries a week apart:
+   - their own website, crawled up to 12 pages;
+   - if the site was readable but showed no email: one headless Claude web search for the page that publishes it, which the crawler then opens itself (the email counts only if it is really on the company's site);
+   - if still nothing, or the site refuses bots: Hunter domain search (emails Hunter saw published, confidence 70+), inside the free plan: at most 25 searches a month, always leaving 10 credits for the procurement agent. The key is in `secrets.json` beside the data folder.
+
+   A found email fills `Primary email`, `Email type`, `Email found on`, `Next action` and `Email added = today`, and is logged in Activity. Each one counts toward the 20; the new-company search below only fills the rest (and is skipped, without moving the rotation, when the target is met). Attempts are in `data/runs/email-finder.json`.
+1. **Pick:** the next enabled product group (rotation) and the 2 markets that group has covered least (`run-log.csv`).
+2. **Discover:** headless Claude Code (`claude -p`, WebSearch and WebFetch only) proposes about 18 buyer companies per market, with both markets in parallel. If an answer came from memory without searching, it retries once.
+3. **Pre-check:** it drops blocked countries and blocked country domains (`.de`, `.ca`, sanctioned countries), companies already on file, marketplaces and directories, and OFAC/UN sanctions matches.
+4. **Crawl:** each company's own site, lightly:
+   - honest User-Agent;
+   - at most 8 pages and 60 seconds per site, with 1.5 seconds between requests;
+   - never logs in or submits forms.
+
+   robots.txt is ignored by default; set `crawl.respect_robots` to turn it back on. A site that answers 403, 429 or 503 is left alone, never retried with a disguised identity.
+5. **Qualify:** an email is used only if:
+   - it was seen on the company's site and is on the company's domain;
+   - it is not free-mail and not an HR, privacy or no-reply inbox;
+   - its domain has MX.
+
+   Buying inboxes rank first, then named people, then general inboxes, then sales inboxes.
+6. **Score and add:** site text is matched to the group's products by name, alias or CAS number, using the same 100-point score as `/lead-run`. The leads scoring 50 or more are added, best first, each with recommended products, tracked links and a claim-checked pitch line.
+
+**Settings** ([outreach/crawler/settings.json](outreach/crawler/settings.json), read fresh for every search):
+- `schedule.daily_time`
+- `daily_target`
+- `email_finder`: tries per company, retry gap, web search, Hunter monthly cap and reserve
+- `min_score`
+- `markets`
+- `clusters.*.enabled`: a group stays off until its `before_running` checks in `clusters.json` are cleared
+- excluded products
+- crawl limits
+
+**Records:**
+- Each search writes `data/runs/daily-<date>-<cluster>.json`, listing every candidate with its outcome.
+- It appends a row to `data/runs/run-log.csv`.
+- It updates `data/runs/daily-state.json`, which holds the rotation and the last result.
+- If Excel has the workbook open, the leads are parked in `daily-pending.json` and added on the next search.
+
+---
+
 ## Data privacy
 
+- **Data location:** contact data (the master workbook, run files, logs) and backups live in `C:\Users\Vidha\SheetalOutreachData\data` and `...\backups`, outside OneDrive, so they stay on this PC. `data-location.txt` in the project root holds that path; the dashboard, `/lead-run` tools and the daily crawler all read it (set `OUTREACH_DATA` to override, delete the file to fall back to `./data`). Wherever this page says `data/`, it means that folder.
+
+- **Secrets:** `secrets.json` (Hunter key) and `agent-sync.json` live in `C:\Users\Vidha\SheetalOutreachData`, outside OneDrive and git. `procurement-agent/.env.local` must stay in its folder for Next.js; it is git-ignored.
 - `data/`, `backups/`, `*.xlsx`, `agent-sync.json` and `procurement-agent/.env*` are git-ignored because they hold third-party contact data or secrets. Keep it that way.
 - Push only the `procurement-agent/` folder to a repository or to Vercel, never the parent folder.
-- The folder is not a git repository yet. If you initialise one, check `git status` before the first commit to make sure none of the files above are staged.
+- Before every commit, check `git status` to make sure none of the files above are staged.

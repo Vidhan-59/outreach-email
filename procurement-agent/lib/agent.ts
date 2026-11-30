@@ -6,7 +6,7 @@ import { saveContacts, type AgentResult, type CompanyRow, type Evidence } from "
 import { BUSINESS_CONTEXT } from "@/lib/business"
 import { cachedCall, type SpendContext } from "@/lib/credits"
 import { roleTier, TARGET_SENIORITIES } from "@/lib/roles"
-import { belongsToDomain } from "@/lib/compliance"
+import { belongsToDomain, urlHost } from "@/lib/compliance"
 import { apolloRevealEmail, apolloSearchPeople, type ApolloCandidate } from "@/lib/providers/apollo"
 import { prospeoRevealEmail, prospeoSearchPeople, type ProspeoCandidate } from "@/lib/providers/prospeo"
 import { HUNTER_DEPARTMENTS, hunterDomainSearch, hunterFindEmail } from "@/lib/providers/hunter"
@@ -89,15 +89,25 @@ export async function runCompanyAgent(company: CompanyRow, ctx: SpendContext): P
     return null
   }
 
+  // The tool runner turns anything a tool throws into an error message for the model, so a throw
+  // never reaches the workflow. Instead, remember the error, tell the model to stop, end the loop
+  // and rethrow it below: a rate limit or outage then retries the whole company step later.
+  let abortError: unknown = null
+  const stopNote = "A data source is temporarily unavailable. Stop now and call no more tools: this company will be retried later."
+  const abortWith = (err: unknown) => {
+    abortError ??= err
+    return stopNote
+  }
+
   const providerFailure = (err: unknown) => {
     if (err instanceof ProviderError) {
       if (err.status === 401 || err.status === 403)
         return `${err.provider} rejected the request (${err.status}): the API key or plan does not allow this endpoint. Use another source.`
-      if (err.transient) throw err // rate limit / outage: let the workflow step retry later
+      if (err.transient) return abortWith(err) // rate limit / outage: let the workflow step retry later
       return `${err.provider} error ${err.status}: ${err.message}`
     }
     if (err instanceof Error && err.name === "BudgetExceededError") return err.message
-    throw err
+    return abortWith(err)
   }
 
   const json = (v: unknown) => JSON.stringify(v)
@@ -348,10 +358,15 @@ export async function runCompanyAgent(company: CompanyRow, ctx: SpendContext): P
         summary: z.string().max(400).describe("One or two sentences on what was found for this company"),
       }),
       run: async (input) => {
+        if (abortError) return stopNote
         saveCalled = true
-        const out = await saveContacts(company, ctx, evidence, input.contacts, input.summary)
-        savedCount += out.saved
-        return json({ saved: out.saved, results: out.results })
+        try {
+          const out = await saveContacts(company, ctx, evidence, input.contacts, input.summary)
+          savedCount += out.saved
+          return json({ saved: out.saved, results: out.results })
+        } catch (err) {
+          return providerFailure(err)
+        }
       },
     }),
   )
@@ -407,7 +422,9 @@ export async function runCompanyAgent(company: CompanyRow, ctx: SpendContext): P
     inputTokens += (message.usage.input_tokens ?? 0) + (message.usage.cache_read_input_tokens ?? 0) + (message.usage.cache_creation_input_tokens ?? 0)
     outputTokens += message.usage.output_tokens ?? 0
     collectWebsiteEmails(message, domain, record)
+    if (abortError) break
   }
+  if (abortError) throw abortError
 
   const finalText =
     last?.content
@@ -420,6 +437,21 @@ export async function runCompanyAgent(company: CompanyRow, ctx: SpendContext): P
   if (!saveCalled && !summary) summary = "The agent ended without saving contacts."
 
   return { saved: savedCount, summary, inputTokens, outputTokens, stopReason: last?.stop_reason ?? null }
+}
+
+/**
+ * Plain text of an MCP tool result. Reads the raw text instead of JSON.stringify-ing it, because
+ * escaping turns a line break into a literal "\n", and "\njane@acme.com" then matched as "njane@acme.com".
+ */
+function resultText(content: unknown): string {
+  if (typeof content === "string") return content
+  if (Array.isArray(content)) return content.map(resultText).join("\n")
+  if (content && typeof content === "object") {
+    const o = content as Record<string, unknown>
+    if (typeof o.text === "string") return o.text
+    return Object.values(o).map(resultText).join("\n")
+  }
+  return ""
 }
 
 /**
@@ -437,14 +469,17 @@ function collectWebsiteEmails(message: Anthropic.Beta.BetaMessage, domain: strin
   }
   for (const block of message.content as unknown as Record<string, unknown>[]) {
     if (block.type !== "mcp_tool_result") continue
-    const text = JSON.stringify(block.content ?? "")
-    for (const match of text.matchAll(EMAIL_RE)) {
+    // Only pages fetched from the company's own site count as "website" evidence. Search results,
+    // other sites and data-broker pages (which often list pattern-guessed addresses) do not.
+    const sourceUrl = urls.get(String(block.tool_use_id)) ?? null
+    if (!sourceUrl || !belongsToDomain(urlHost(sourceUrl), domain)) continue
+    for (const match of resultText(block.content).matchAll(EMAIL_RE)) {
       const email = match[0].toLowerCase()
       if (!belongsToDomain(email, domain) || /\.(png|jpe?g|gif|webp|svg)$/.test(email)) continue
       record({
         email,
         source: "website",
-        sourceUrl: urls.get(String(block.tool_use_id)) ?? null,
+        sourceUrl,
         personId: null,
         providerStatus: null,
         firstName: null,

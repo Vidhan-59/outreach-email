@@ -66,6 +66,8 @@ CREATE TABLE IF NOT EXISTS jobs (
   started_at       TIMESTAMPTZ,
   finished_at      TIMESTAMPTZ
 );
+-- At most one active job: two users pressing Start at the same moment can't both get one.
+CREATE UNIQUE INDEX IF NOT EXISTS jobs_one_active_idx ON jobs ((true)) WHERE status IN ('queued', 'running');
 
 CREATE TABLE IF NOT EXISTS job_items (
   job_id          BIGINT NOT NULL REFERENCES jobs (id) ON DELETE CASCADE,

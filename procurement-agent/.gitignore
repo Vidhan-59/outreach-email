@@ -12,3 +12,4 @@ npm-debug.log*
 # Never commit contact data exports
 *.xlsx
 *.csv
+.neon
