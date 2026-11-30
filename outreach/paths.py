@@ -17,6 +17,25 @@ STATIC = PACKAGE / "web" / "static"
 LEAD_RUN_TOOLS = ROOT / "tools" / "lead_run"            # clusters.json, countries.json and the /lead-run helpers
 
 
+def _load_dotenv(path: Path) -> None:
+    """KEY=VALUE lines from .env into the environment (settings already set win). Not used by tests."""
+    if os.environ.get("OUTREACH_LOCAL_ONLY") or not path.exists():
+        return
+    for line in path.read_text(encoding="utf-8-sig").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key, value = key.strip().removeprefix("export ").strip(), value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
+            value = value[1:-1]
+        if key and value:
+            os.environ.setdefault(key, value)
+
+
+_load_dotenv(ROOT / ".env")
+
+
 def _online_env() -> bool:
     return os.environ.get("OUTREACH_STORAGE", "").strip().lower() == "postgres"
 

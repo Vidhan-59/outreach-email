@@ -15,3 +15,8 @@ data-location.txt
 # Vercel build output (copied from outreach/web/static)
 public/
 .vercel/
+
+# Local settings with passwords and keys (copy .env.example to .env). Never commit them.
+.env
+.env.*
+!.env.example

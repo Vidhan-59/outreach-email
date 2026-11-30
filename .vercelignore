@@ -5,3 +5,5 @@ scripts
 start-dashboard.bat
 data-location.txt
 *.xlsx
+.env
+.env.*
