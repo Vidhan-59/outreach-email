@@ -154,17 +154,5 @@ class AppendLeadsTest(unittest.TestCase):
             self.assertNotEqual(companies["Hand Added Ltd"], companies["New Co"])
 
 
-class SchedulerTest(unittest.TestCase):
-    def test_one_search_per_day_whoever_ran_it(self):
-        from unittest import mock
-
-        from outreach import scheduler
-        today = dt.date.today().isoformat()
-        for state, searched in [({}, False), ({"last_run": today}, True), ({"last_attempt": today}, True),
-                                ({"last_run": "2000-01-01", "last_attempt": "2000-01-01"}, False)]:
-            with self.subTest(state=state), mock.patch.object(scheduler.pipeline, "load_state", return_value=state):
-                self.assertEqual(scheduler.SearchScheduler(None)._searched_today(), searched)
-
-
 if __name__ == "__main__":
     unittest.main()

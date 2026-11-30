@@ -18,7 +18,7 @@
       <label class="sender">Sending as
         <select id="sender"><option value="Vidhan">Vidhan</option><option value="Shailesh">Shailesh</option></select>
       </label>
-      <button class="btn gold" id="find-now" title="Run a lead search now (about 15 minutes)">Find leads now</button>
+      <button class="btn gold" id="find-now" title="Search for new leads now">Find leads</button>
       <button class="btn ghost icon" id="refresh" title="Reload from Excel" aria-label="Reload">↻</button>
     </div>
     <div class="progress" id="progress" hidden><div class="bar" id="progress-bar"></div></div>
@@ -104,6 +104,42 @@
         <button type="button" class="btn" id="c-open">Open in email app</button>
         <button type="button" class="btn primary" id="c-mark">✓ Mark as sent</button>
       </footer>
+    </form>
+  </dialog>
+
+  <dialog id="find" class="find" aria-labelledby="find-title">
+    <form method="dialog" class="find-form">
+      <header>
+        <h2 id="find-title">Find new leads</h2>
+        <button class="btn ghost icon" value="cancel" aria-label="Close">✕</button>
+      </header>
+      <div class="compose-grid">
+        <label>Product group <select id="s-cluster"></select></label>
+        <label>Country (for Claude) <select id="s-market"></select></label>
+      </div>
+      <label class="check"><input type="checkbox" id="s-emails" checked /> First find emails for companies already on file
+        (<span id="s-emails-n">0</span> waiting)</label>
+      <div class="find-ways">
+        <section>
+          <h3>Search automatically</h3>
+          <p class="muted">The crawler reads public member directories and exhibitor lists for this product group, then
+            checks each company's own website for a published email, your products and a score. Free.</p>
+          <p class="hint" id="s-crawler-note"></p>
+          <button type="button" class="btn gold" id="s-crawler">Start search</button>
+        </section>
+        <section>
+          <h3>Search with my Claude</h3>
+          <ol class="steps">
+            <li><button type="button" class="btn" id="s-copy">Copy the prompt and open Claude</button>
+              <span class="muted">Paste it into the new chat (Ctrl+V). Claude searches the web with your plan.</span></li>
+            <li><label>Paste Claude's whole answer here
+              <textarea id="s-answer" rows="5" placeholder='[{"company": "…", "website": "https://…", …}]'></textarea></label></li>
+            <li><button type="button" class="btn primary" id="s-claude">Check and add these companies</button></li>
+          </ol>
+        </section>
+      </div>
+      <p class="hint">Keep the dashboard open while the search runs (about 5–15 minutes). If you close it, the search
+        pauses and continues when you open the dashboard again.</p>
     </form>
   </dialog>
 

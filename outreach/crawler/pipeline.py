@@ -250,24 +250,7 @@ def run(store: MasterWorkbook, *, cluster: str | None = None, markets: list[str]
     skip = tuple(cfg["skip_domains"])
     results, seen = [], set()
     for c in candidates:
-        d = domain(c.get("website"))
-        info = country_info(c.get("country"))
-        reason = ""
-        if not (c.get("company") and d):
-            reason = "missing company or website"
-        elif info.get("block"):
-            reason = info["block"]
-        elif d.endswith(rules.BLOCKED_TLDS):
-            reason = "website on a blocked country's domain (e.g. a German or Canadian parent company)"
-        elif any(d == s or d.endswith("." + s) for s in skip):
-            reason = "marketplace or directory, not the company's own site"
-        elif d in seen:
-            reason = "duplicate within this search"
-        elif dup := duplicate_of(c, known):
-            reason = dup
-        elif hits := sanction_hits(c["company"], entities, 0.9):
-            reason = "POSSIBLE SANCTIONS MATCH: " + "; ".join(hits)
-        seen.add(d)
+        reason = precheck(c, known, seen, skip) or sanctions_reason(c, entities)
         results.append({"candidate": c, "status": "rejected" if reason else "to_crawl", "reason": reason})
 
     # ---- crawl
@@ -346,6 +329,32 @@ def run(store: MasterWorkbook, *, cluster: str | None = None, markets: list[str]
     log.info("Search done: %d candidates -> %d qualified -> %d added%s", len(candidates), len(qualified),
              len(added_rows), f" ({summary['parked']} parked)" if parked else "")
     return summary
+
+
+def precheck(c: dict, known: list, seen: set, skip: tuple) -> str:
+    """Why a candidate is dropped before its website is read ("" = keep). Adds its domain to `seen`."""
+    d = domain(c.get("website"))
+    info = country_info(c.get("country"))
+    reason = ""
+    if not (c.get("company") and d):
+        reason = "missing company or website"
+    elif c.get("country") and info.get("block"):
+        reason = info["block"]
+    elif d.endswith(rules.BLOCKED_TLDS):
+        reason = "website on a blocked country's domain (e.g. a German or Canadian parent company)"
+    elif any(d == s or d.endswith("." + s) for s in skip):
+        reason = "marketplace or directory, not the company's own site"
+    elif d in seen:
+        reason = "duplicate within this search"
+    elif dup := duplicate_of(c, known):
+        reason = dup
+    seen.add(d)
+    return reason
+
+
+def sanctions_reason(c: dict, entities: list) -> str:
+    hits = sanction_hits(c["company"], entities, 0.9) if c.get("company") else []
+    return "POSSIBLE SANCTIONS MATCH: " + "; ".join(hits) if hits else ""
 
 
 def _clean_candidate(c: dict) -> dict:

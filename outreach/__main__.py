@@ -51,7 +51,6 @@ def already_running(port: int) -> bool:
 
 
 def cmd_serve(args) -> int:
-    from .scheduler import SearchScheduler
     from .web.server import App, serve
     from .workbook import open_store
 
@@ -69,9 +68,7 @@ def cmd_serve(args) -> int:
         store.upgrade()
     except Exception:  # noqa: BLE001 - e.g. open in Excel; the app still works, upgrade happens next start
         log.exception("Workbook upgrade skipped")
-    scheduler = SearchScheduler(store)
-    httpd = serve(App(store, scheduler, args.port))
-    scheduler.start()
+    httpd = serve(App(store, port=args.port))
     log.info("Sheetal Outreach %s running at %s | workbook: %s", __version__, url,
              "online (Neon)" if paths.ONLINE else store.path)
     if not args.no_browser:
@@ -81,7 +78,6 @@ def cmd_serve(args) -> int:
     except KeyboardInterrupt:
         log.info("Stopped.")
     finally:
-        scheduler.stop()
         httpd.server_close()
     return 0
 

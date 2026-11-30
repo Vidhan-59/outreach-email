@@ -14,7 +14,7 @@ from unittest import mock
 
 from openpyxl import load_workbook
 
-from outreach import cloud_search, storage
+from outreach import storage
 from outreach.crawler import pipeline
 from outreach.leads import Leads
 from outreach.web import auth
@@ -147,8 +147,7 @@ class AuthTest(unittest.TestCase):
 class CloudServerTest(CloudCase):
     def setUp(self):
         super().setUp()
-        self.search = cloud_search.CloudSearch()
-        app = App(self.store, self.search, port=0)
+        app = App(self.store)
         self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(lambda: app, cloud=True))
         threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
         self.port = self.httpd.server_address[1]
@@ -216,54 +215,6 @@ class CloudServerTest(CloudCase):
     def test_not_configured(self):
         with mock.patch.dict(os.environ, {"DASHBOARD_PASSWORD_HASH": ""}):
             self.assertEqual(self.call("GET", "/api/data")[0], 503)
-
-
-class CloudSearchTest(CloudCase):
-    def test_find_leads_now_leaves_a_request_for_the_pc(self):
-        search = cloud_search.CloudSearch()
-        self.assertTrue(search.run_now())
-        self.assertFalse(search.run_now())                       # already requested
-        status = search.status()
-        self.assertTrue(status["running"])
-        self.assertIn("office PC", status["progress"]["phase"])
-        self.assertTrue(cloud_search.pending_request(cloud_search.read_status()))
-
-    def test_old_request_is_dropped(self):
-        old = (dt.datetime.now() - dt.timedelta(hours=3)).isoformat(timespec="seconds")
-        cloud_search.write_status({"requested_by_dashboard": True, "requested": old})
-        self.assertFalse(cloud_search.CloudSearch().status()["running"])
-
-    def test_stale_run_is_reported(self):
-        old = (dt.datetime.now() - dt.timedelta(minutes=45)).isoformat(timespec="seconds")
-        cloud_search.write_status({"running": True, "heartbeat": old})
-        status = cloud_search.CloudSearch().status()
-        self.assertFalse(status["running"])
-        self.assertIn("switched off", status["last_error"]["message"])
-
-    def test_pc_picks_up_the_request_and_reports_progress(self):
-        from outreach import scheduler
-        cloud_search.CloudSearch().run_now()
-        sched = scheduler.SearchScheduler(self.store)
-        seen = []
-
-        def fake_run(store, progress, **kw):
-            sched._live._last = 0.0                              # skip the 5-second write throttle
-            progress("Reading company websites (1/2)", 1, 2)
-            seen.append(cloud_search.read_status())
-            return {}
-
-        with mock.patch.object(pipeline, "run", side_effect=fake_run):
-            self.assertTrue(sched._requested_online())
-            self.assertFalse(sched._requested_online())          # checked at most every 10 minutes
-            sched.run_now(reason="requested from the online dashboard")
-            for _ in range(100):
-                if not sched._running:
-                    break
-                threading.Event().wait(0.05)
-        self.assertEqual(seen[0]["phase"], "Reading company websites (1/2)")
-        final = cloud_search.read_status()
-        self.assertFalse(final["running"])
-        self.assertFalse(cloud_search.pending_request(final))
 
 
 class SimpleSetupTest(CloudCase):

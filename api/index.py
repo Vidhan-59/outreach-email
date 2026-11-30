@@ -2,7 +2,7 @@
 as static files from public/ (copied from outreach/web/static at build time).
 
 Settings: connect the Neon database (Vercel > Storage, which sets DATABASE_URL) and add DASHBOARD_PASSWORD.
-Optional: AGENT_URL + AGENT_TOKEN (procurement agent). The daily search runs on the office PC (DEPLOY.md).
+Optional: HUNTER_API_KEY (missing emails), AGENT_URL + AGENT_TOKEN (procurement agent). See DEPLOY.md.
 """
 import os
 import sys
@@ -24,10 +24,9 @@ def _get_app() -> App:
     global _app
     with _lock:
         if _app is None:
-            from outreach.cloud_search import CloudSearch
             from outreach.workbook import CloudWorkbook
 
-            _app = App(CloudWorkbook(), CloudSearch(), port=0)
+            _app = App(CloudWorkbook())
         return _app
 
 

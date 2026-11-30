@@ -31,7 +31,7 @@ const state = {
   page: {}, pageSize: PAGE_SIZES.includes(Number(store.get("pageSize"))) ? Number(store.get("pageSize")) : 25,
   activityPage: 1, historyPage: 1, historyRuns: [],
   sender: SENDERS[store.get("sender")] ? store.get("sender") : "Vidhan",
-  search: null, wasRunning: false, pollTimer: null,
+  search: null, wasRunning: false, pollTimer: null, driving: false, adoptOnLoad: true, prompt: null,
 };
 
 const notSent = (r) => (r["Send status"] || "Not sent") === "Not sent";
@@ -217,6 +217,9 @@ async function loadSearch() {
     const s = await api("/api/search");
     state.search = s;
     renderSearchStatus();
+    // A search that no page is running (the page was closed, or it was just started elsewhere): run it from here.
+    if (s.running && s.job && (s.job.paused || state.adoptOnLoad) && !state.driving) driveSearch(s.job.id);
+    state.adoptOnLoad = false;
     if (state.wasRunning && !s.running) {
       await load();
       const r = s.last_result;
@@ -228,7 +231,7 @@ async function loadSearch() {
     if (state.view === "searches") renderSearches({ refetch: changed });
   } catch { /* the app may be restarting; try again on the next tick */ }
   clearTimeout(state.pollTimer);
-  state.pollTimer = setTimeout(loadSearch, state.search?.running ? (state.cloud ? 15000 : 4000) : 60000);
+  state.pollTimer = setTimeout(loadSearch, state.search?.running && !state.driving ? 5000 : 60000);
 }
 
 /* ------------------------------------------------------------------ search status (top bar) */
@@ -243,7 +246,11 @@ function renderSearchStatus() {
   $("#find-now").disabled = s.running;
   if (s.running) {
     const p = s.progress || {};
-    el.innerHTML = `<span class="dot"></span><span>Finding leads · ${esc(p.phase || "starting")}</span>`;
+    const count = p.total ? ` (${p.done || 0}/${p.total})` : "";
+    const note = s.job?.note ? ` · ${s.job.note}` : s.job?.paused && !state.driving ? " · paused" : "";
+    el.innerHTML = `<span class="dot"></span><span>Finding leads · ${esc((p.phase || "starting") + count + note)}</span>
+      <button class="btn small ghost" id="stop-search" type="button">Stop</button>`;
+    $("#stop-search").onclick = stopSearch;
     bar.hidden = false;
     const pct = p.total ? Math.max(4, Math.round((100 * (p.done || 0)) / p.total)) : null;
     bar.classList.toggle("indeterminate", pct === null);
@@ -251,29 +258,106 @@ function renderSearchStatus() {
     return;
   }
   bar.hidden = true;
-  const next = s.next_run ? `next search ${fmtWhen(s.next_run)}` : "daily search is off";
   const r = s.last_result;
-  if (s.last_error) el.innerHTML = `<span class="dot"></span><span>Last search failed: ${esc(s.last_error.message)} · ${esc(next)}</span>`;
-  else if (r && r.date === state.today) el.innerHTML = `<span class="dot"></span><span>${leadsFound(r)} new leads today${r.cluster ? ` · ${esc(r.cluster.name)}` : ""} · ${esc(next)}</span>`;
-  else el.innerHTML = `<span class="dot"></span><span>${esc(next.charAt(0).toUpperCase() + next.slice(1))}${s.next_search?.cluster ? ` · ${esc(s.next_search.cluster.name)}` : ""}</span>`;
+  if (s.last_error) el.innerHTML = `<span class="dot"></span><span>Last search stopped: ${esc(s.last_error.message)}</span>`;
+  else if (r && r.date === state.today) el.innerHTML = `<span class="dot"></span><span>${leadsFound(r)} new leads today${r.cluster ? ` · ${esc(r.cluster.name)}` : ""}</span>`;
+  else el.innerHTML = `<span class="dot"></span><span>Click Find leads to search for new buyers</span>`;
 }
 
-async function findNow() {
-  const r = state.search?.last_result;
-  if (r && r.date === state.today && !confirm(`Today's search already found ${leadsFound(r)} leads. Search again?`)) return;
+/* ------------------------------------------------------------------ Find leads (no schedule: on demand) */
+function findNow() {
+  const s = state.search;
+  if (!s) return;
+  if (s.running) return toast("A search is already running");
+  const groups = (s.clusters || []).filter((c) => c.enabled);
+  const sel = $("#s-cluster");
+  sel.innerHTML = groups.map((c) => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join("");
+  if (s.next_search?.cluster) sel.value = s.next_search.cluster.id;
+  $("#s-market").innerHTML = (s.markets || []).map((m) => `<option>${esc(m)}</option>`).join("");
+  if (s.next_search?.markets?.length) $("#s-market").value = s.next_search.markets[0];
+  $("#s-emails-n").textContent = state.emailFinder?.waiting ?? 0;
+  $("#s-answer").value = "";
+  state.prompt = null;
+  const updateCrawler = () => {
+    const n = (s.seeds || {})[sel.value] || 0;
+    $("#s-crawler").disabled = !n;
+    $("#s-crawler-note").textContent = n ? `${n} directories on file for this group; each search reads up to 4 of them.`
+      : "No directories are set up for this group yet: use 'Search with my Claude'.";
+  };
+  const prefetch = () => {             // ready before the click, so copying stays part of the click
+    state.prompt = null;
+    api(`/api/search/prompt?cluster=${encodeURIComponent(sel.value)}&market=${encodeURIComponent($("#s-market").value)}`)
+      .then((p) => { state.prompt = p; }).catch((e) => toast(e.message, { error: true }));
+  };
+  sel.onchange = () => { updateCrawler(); prefetch(); };
+  $("#s-market").onchange = prefetch;
+  updateCrawler();
+  prefetch();
+  $("#find").showModal();
+}
+
+async function copyPromptAndOpenClaude() {
+  const p = state.prompt;
+  if (!p) return toast("The prompt is still loading: try again in a second");
   try {
-    const res = await api("/api/search/run", {});
-    if (!res.started) return toast("A search is already running");
-    state.search = res;
-    state.wasRunning = true;
-    renderSearchStatus();
-    toast(state.cloud ? "Search requested: the office PC starts it within 10 minutes (it must be on); new leads appear here in 30–60 minutes"
-      : "Search started: new leads appear here in about 15 minutes");
-    clearTimeout(state.pollTimer);
-    state.pollTimer = setTimeout(loadSearch, 3000);
+    await navigator.clipboard.writeText(p.prompt);
+  } catch {
+    return toast("Couldn't copy the prompt: allow clipboard access and try again", { error: true });
+  }
+  window.open(p.claude_url, "_blank", "noopener");
+  toast(`Prompt copied (${p.cluster.name}, ${p.market}): paste it into Claude, then paste Claude's answer back here`, { ms: 8000 });
+}
+
+async function startSearch(mode) {
+  const body = { mode, cluster: $("#s-cluster").value, market: $("#s-market").value, find_emails: $("#s-emails").checked };
+  if (mode === "claude") {
+    body.answer = $("#s-answer").value.trim();
+    if (!body.answer) return toast("Paste Claude's answer first", { error: true });
+  }
+  try {
+    const { job } = await api("/api/search/start", body);
+    $("#find").close();
+    toast("Search started: keep the dashboard open while it runs");
+    driveSearch(job.id);
   } catch (e) {
     toast(e.message, { error: true });
   }
+}
+
+/** Runs the search one short step at a time (each well under a minute) until it is done. */
+async function driveSearch(id) {
+  if (state.driving) return;
+  state.driving = true;
+  state.wasRunning = true;
+  try {
+    for (;;) {
+      const res = await fetch("/api/search/step", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id }) });
+      if (res.status === 409) break;                         // another page is running it
+      if (res.status === 401) { showLogin(); break; }
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) { toast(data.error || `Search step failed (${res.status})`, { error: true }); break; }
+      const job = data.job;
+      if (state.search) {
+        state.search.job = job;
+        state.search.running = job.status === "running";
+        state.search.progress = { phase: job.label, done: job.done, total: job.total };
+        renderSearchStatus();
+      }
+      if (job.status !== "running") break;
+      if (job.note) await new Promise((r) => setTimeout(r, 8000));       // e.g. Excel holds the file: wait, retry
+    }
+  } catch {
+    toast("Lost the connection: the search continues when the dashboard is open again", { error: true });
+  } finally {
+    state.driving = false;
+    loadSearch();
+  }
+}
+
+async function stopSearch() {
+  if (!confirm("Stop this search? Leads already added stay in the list.")) return;
+  try { await api("/api/search/stop", {}); } catch (e) { toast(e.message, { error: true }); }
+  loadSearch();
 }
 
 /* ------------------------------------------------------------------ filters */
@@ -424,9 +508,9 @@ function emptyMessage() {
   if (state.view === "today") {
     if (s?.running) return `<h3>Finding today's leads…</h3><p>${esc(s.progress?.phase || "")}. They appear here as soon as the search finishes.</p>`;
     const ready = state.rows.filter(viewOf("ready").test).length;
-    return `<h3>No new leads yet today</h3><p>${s?.next_run ? `The daily search runs ${esc(fmtWhen(s.next_run))}.` : "The daily search is switched off."}
+    return `<h3>No new leads yet today</h3><p>Searches run when you click Find leads.
       ${ready ? ` Meanwhile, <a href="#" data-goto="ready">${ready} earlier leads are ready to send</a>.` : ""}</p>
-      <p><button class="btn gold" data-find>Find leads now</button></p>`;
+      <p><button class="btn gold" data-find>Find leads</button></p>`;
   }
   if (state.view === "followup") return `<h3>No follow-ups due</h3><p>Follow-ups come up 4 days after each email.</p>`;
   return `<h3>Nothing here</h3><p>Try clearing the search box or filters.</p>`;
@@ -443,11 +527,11 @@ function renderSearches({ refetch = true } = {}) {
   const rejected = r ? Object.entries(r.rejected || {}).map(([k, n]) => `<li>${n} × ${esc(k)}</li>`).join("") : "";
   el.innerHTML = `
     <div class="cards">
-      <div class="card"><h3>Next search</h3>
-        ${s.running ? `<p><strong>Running now:</strong> ${esc(s.progress?.phase || "")}</p>` : `<p><strong>${s.next_run ? esc(fmtWhen(s.next_run)) : "Daily search is off"}</strong></p>`}
-        ${nxt.error ? `<p class="note warn">${esc(nxt.error)}</p>` : nxt.cluster ? `<p>${esc(nxt.cluster.name)} buyers in ${esc(nxt.markets.join(" and "))}</p>` : ""}
-        <p class="muted">Up to ${s.daily_target} new leads with a published email, every day at ${esc(s.schedule?.daily_time || "09:30")}: first emails for companies already on file, then new companies. It takes about 15–25 minutes and runs in the background.</p>
-        <p><button class="btn gold" data-find ${s.running ? "disabled" : ""}>Find leads now</button></p>
+      <div class="card"><h3>Find leads</h3>
+        ${s.running ? `<p><strong>Running now:</strong> ${esc(s.progress?.phase || "")}</p>` : ""}
+        ${nxt.error ? `<p class="note warn">${esc(nxt.error)}</p>` : nxt.cluster ? `<p>Next product group: ${esc(nxt.cluster.name)}</p>` : ""}
+        <p class="muted">Up to ${s.daily_target} leads with a published email per search: first emails for companies already on file, then new companies, found by the crawler (public directories) or by your Claude. There is no schedule: a search runs when you click.</p>
+        <p><button class="btn gold" data-find ${s.running ? "disabled" : ""}>Find leads</button></p>
       </div>
       <div class="card"><h3>Last search</h3>
         ${s.last_error ? `<p class="note warn">Failed ${esc(fmtWhen(s.last_error.when))}: ${esc(s.last_error.message)}</p>` : ""}
@@ -876,6 +960,10 @@ $("#compose form").addEventListener("submit", (e) => { if (e.submitter?.value !=
 $("#refresh").addEventListener("click", () => load().then(() => toast(state.cloud ? "Reloaded" : "Reloaded from Excel")));
 $("#upload-file").addEventListener("change", (e) => uploadWorkbook(e.target.files[0]));
 $("#find-now").addEventListener("click", findNow);
+$("#s-copy").addEventListener("click", copyPromptAndOpenClaude);
+$("#s-crawler").addEventListener("click", () => startSearch("crawler"));
+$("#s-claude").addEventListener("click", () => startSearch("claude"));
+$("#find form").addEventListener("submit", (e) => { if (e.submitter?.value !== "cancel") e.preventDefault(); });
 $("#sender").value = state.sender;
 $("#sender").addEventListener("change", (e) => { state.sender = e.target.value; store.set("sender", state.sender); });
 document.addEventListener("keydown", (e) => {

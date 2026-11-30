@@ -108,7 +108,30 @@ def emails_in(raw_html, soup):
 
 
 def _empty_result():
-    return {"ok": False, "root": "", "pages": [], "emails": {}, "text": "", "error": ""}
+    return {"ok": False, "root": "", "pages": [], "emails": {}, "text": "", "error": "", "site_name": ""}
+
+
+def site_name(soup) -> str:
+    """The company's name as its home page gives it: og:site_name, else the clearest part of the <title>."""
+    og = soup.find("meta", attrs={"property": "og:site_name"})
+    if og and og.get("content", "").strip():
+        return og["content"].strip()[:80]
+    title = soup.title.get_text(" ", strip=True) if soup.title else ""
+    parts = [p.strip() for p in re.split(r"\s+[|\-–—:·]\s+", title) if p.strip()]
+    generic = re.compile(r"^(home|homepage|welcome|accueil|inicio|startseite|index)$", re.I)
+    parts = [p for p in parts if not generic.match(p)]
+    return min(parts, key=len)[:80] if parts else ""
+
+
+def fetch_page(url: str, cfg: dict, seconds: float = 25) -> tuple[str | None, str]:
+    """One page (a member directory, an exhibitor list), fetched like the crawler fetches: same identity, same
+    size and time limits. Returns (html or None, final url)."""
+    c = Crawler(cfg)
+    c.deadline = time.monotonic() + seconds
+    try:
+        return c._get(url)
+    finally:
+        c.session.close()
 
 
 class Crawler:
@@ -226,6 +249,7 @@ class Crawler:
             return soup
 
         soup = absorb(final, home)
+        result["site_name"] = site_name(soup)
         visited.update({page_key(final), page_key(site)})
 
         # Rank the home page's own links, then add hint URLs from discovery and common fallbacks.

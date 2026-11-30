@@ -6,24 +6,23 @@ This page explains how the project fits together: what each part does, how data 
 
 Sheetal Aromatics (Ahmedabad, India, est. 2005) supplies and exports raw materials: aromatic chemicals, pharma intermediates, essential oils, botanical powders and food and pharma ingredients. This project supports cold-email outreach to B2B buyers (manufacturers, formulators, distributors and importers):
 
-1. **Outreach app** (`outreach/`, this folder): one local program. Every day it finds up to 20 new buyers with a published email and their target products, and adds them to the Excel workbook. Team members (owners: Shailesh, Vidhan) use its dashboard to compose emails, record sends, replies and outcomes, and keep follow-ups on schedule. Emails are sent manually from their own mailbox.
+1. **Outreach app** (`outreach/`, this folder): one program, online on Vercel (or on the PC). When someone clicks Find leads it finds up to 20 new buyers with a published email and their target products, and adds them to the workbook (kept in Neon). Team members (owners: Shailesh, Vidhan) use its dashboard to compose emails, record sends, replies and outcomes, and keep follow-ups on schedule. Emails are sent manually from their own mailbox.
 2. **Procurement contact agent** (`procurement-agent/`, optional): a separate Next.js app (Neon Postgres, Hunter) that finds named buyers at a company. The dashboard can push companies to it and pull contacts back.
 3. **`/lead-run`** (`tools/lead_run/`): a manual Claude Code research command. Its rules files (clusters, countries, sanctions, duplicate check, claim check) are shared with the app's daily search.
 
 ```
-┌──────────────────────────────── This PC ─────────────────────────────────┐
-│  starts at sign-in (scheduled task "Sheetal Outreach", pythonw, hidden)  │
-│                                                                          │
-│  python -m outreach ─┬─ web/server.py  127.0.0.1:8765 ⇄ browser dashboard │
-│                      ├─ scheduler.py   daily 09:30 / "Find leads now"     │
-│                      │     └─ crawler/pipeline.py                         │
-│                      │          discover (headless Claude Code, own plan) │
-│                      │          → checks (tools/lead_run rules)           │
-│                      │          → crawl company sites → match → score     │
-│                      └─ workbook.py / leads.py (one lock, backups)        │
+┌──────────────── Vercel (or python -m outreach on the PC) ────────────────┐
+│  api/index.py ─ web/server.py ⇄ browser dashboard (password login)        │
+│        └─ search_jobs.py   "Find leads" (no schedule), short steps driven  │
+│              │             by the open page                               │
+│              ├─ crawler/emailfind  emails for companies on file           │
+│              ├─ crawler/seeds      public directories → company websites  │
+│              │   or "my Claude"    prompt → claude.ai → answer pasted back│
+│              └─ checks (tools/lead_run rules) → crawl → match → score     │
+│        workbook.py / leads.py ⇄ storage.py                                │
 │                                   │                                       │
-│        C:\Users\Vidha\SheetalOutreachData\data\outreach-master.xlsx       │
-│        (Mailing List, Activity, Products, ...)  + runs\, logs\, backups\  │
+│        Neon Postgres: outreach_blobs (the .xlsx + search records),        │
+│                       outreach_backups                                    │
 └──────────────────────────────────────────────────────────────────────────┘
           optional: integrations/agent_sync.py ⇄ procurement-agent (Neon)
 ```
@@ -35,7 +34,7 @@ Sheetal Aromatics (Ahmedabad, India, est. 2005) supplies and exports raw materia
 ### Design principles
 
 - **The Excel workbook is the only source of truth.** There is no app database. Every request reads `outreach-master.xlsx`, and every change is written back to it. Users can still edit the file in Excel; the dashboard picks up their edits on refresh or when the tab regains focus.
-- **One process.** The web dashboard and the daily search run in the same program, so all writes share one lock and two searches never run at once.
+- **One search at a time.** A search is a record in the database, run in short steps by the open dashboard page (each step holds a lease), so it fits Vercel's time limits and two searches never run at once.
 - **Sending is manual.** The app composes emails and records sends; it never sends email itself.
 - **₹0.** Discovery uses Claude Code on the existing Claude plan (`ANTHROPIC_API_KEY` is removed from its environment, so it can't bill the API). The crawl is plain HTTP and MX checks are DNS lookups.
 
@@ -47,7 +46,8 @@ Sheetal Aromatics (Ahmedabad, India, est. 2005) supplies and exports raw materia
 | [outreach/paths.py](outreach/paths.py) | Where the code, data folder (`data-location.txt`), backups and logs are. |
 | [outreach/workbook.py](outreach/workbook.py) | `MasterWorkbook.edit()`: one lock, backup before saving (newest 30 kept), atomic swap, retry if the file changed on disk, and `WorkbookLocked` (HTTP 423) while Excel holds the file. Also the schema upgrade (`Added on` and `Lead source` columns, ranges extended to row 5000) and `append_leads`. |
 | [outreach/leads.py](outreach/leads.py) | Lead rules: statuses, the 3-step sequence, follow-up dates, editable fields, and guard rails. |
-| [outreach/scheduler.py](outreach/scheduler.py) | Runs the search daily at `schedule.daily_time`. If the PC was off at that time, it runs after start-up. Also "Find leads now", one search at a time, live progress. |
+| [outreach/search_jobs.py](outreach/search_jobs.py) | The Find leads search: emails for companies on file, new companies (crawler directories or a pasted Claude answer), checks, crawl, score, add. Runs in short steps driven by the dashboard page; no schedule. |
+| [outreach/storage.py](outreach/storage.py) | Records online (Neon) or in local files; the workbook saved with a version check and backups. |
 | [outreach/crawler/](outreach/crawler/) | `pipeline.py` (one search, step by step), `discover.py` (headless Claude), `crawl.py` (site crawler), `match.py` (product matching), `rules.py` (email choice and scoring), `leadrun.py` (bridge to `tools/lead_run`), `settings.json`. |
 | [outreach/web/server.py](outreach/web/server.py), [outreach/web/static/](outreach/web/static/) | JSON API and the dashboard page (plain HTML, CSS and JavaScript; no build step). |
 | [outreach/integrations/agent_sync.py](outreach/integrations/agent_sync.py) | Optional procurement-agent push and pull. It is on only when `agent-sync.json` exists (beside the data folder). |
@@ -215,7 +215,7 @@ Run data stays in git-ignored `data/`: `data/runs/*.json` (research), `data/runs
 
 ## Part 4: Daily lead search (inside the app, `outreach/crawler/`)
 
-It runs at 09:30 every day, or when someone clicks **Find leads now**. Each search produces up to 20 leads with a published email: first by finding emails for companies already on file, then new export buyers as `Not sent` leads (`Lead source = Daily crawler`, `Added on = today`).
+It runs when someone clicks **Find leads** (there is no schedule). On Vercel and on the PC it runs in short steps from the open page ([search_jobs.py](outreach/search_jobs.py)); `python -m outreach search` still runs the older one-go pipeline on the PC (headless Claude Code for discovery). Each search produces up to 20 leads with a published email: first by finding emails for companies already on file, then new export buyers as `Not sent` leads (`Lead source = Daily crawler`, `Added on = today`).
 
 0. **Emails for companies on file (first priority, [emailfind.py](outreach/crawler/emailfind.py)):** companies with no email (and not blocked, suppressed or `OK to cold email = No`), best fit first, up to 30 per search, at most 3 tries a week apart:
    - their own website, crawled up to 12 pages;
@@ -241,7 +241,6 @@ It runs at 09:30 every day, or when someone clicks **Find leads now**. Each sear
 6. **Score and add:** site text is matched to the group's products by name, alias or CAS number, using the same 100-point score as `/lead-run`. The leads scoring 50 or more are added, best first, each with recommended products, tracked links and a claim-checked pitch line.
 
 **Settings** ([outreach/crawler/settings.json](outreach/crawler/settings.json), read fresh for every search):
-- `schedule.daily_time`
 - `daily_target`
 - `email_finder`: tries per company, retry gap, web search, Hunter monthly cap and reserve
 - `min_score`

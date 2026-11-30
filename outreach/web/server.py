@@ -8,11 +8,14 @@ refused (Origin must match the dashboard's own host; the cookie is SameSite=Stri
 GET  /api/health                      app id + version (used to detect an already-running app)
 GET  /api/data                        all leads, columns, dropdown options, email-finder counts
 GET  /api/activity?page=1&size=50     a page of the Activity log, newest first
-GET  /api/search                      lead-search status: running/progress, last result, next run, clusters
+GET  /api/search                      lead-search status: running/progress, last result, clusters, markets
 GET  /api/search/history              past searches (run-log.csv)
+GET  /api/search/prompt?cluster=&market=   the research prompt for "Search with my Claude"
 POST /api/update   {id, changes, label}
 POST /api/action   {id, action, owner?, subject?}
-POST /api/search/run                  start a lead search now
+POST /api/search/start  {mode: crawler|claude|emails, cluster?, market?, answer?, find_emails?}
+POST /api/search/step   {id}          run the next short step of the search (the page calls it in a loop)
+POST /api/search/stop
 POST /api/agent/push | /api/agent/pull   optional procurement-agent sync (only when agent-sync.json exists)
 GET  /api/workbook                    download the workbook (.xlsx)
 POST /api/workbook                    online only: replace the workbook with an uploaded .xlsx (old one kept as backup)
@@ -35,7 +38,7 @@ from ..crawler import emailfind, pipeline
 from ..crawler import settings as search_settings
 from ..integrations import agent_sync
 from ..leads import LeadError, Leads
-from ..scheduler import SearchScheduler
+from ..search_jobs import Busy, SearchJobs
 from ..workbook import MasterWorkbook, WorkbookLocked, activity_sheet, headers
 from . import auth
 
@@ -49,8 +52,9 @@ PUBLIC_ROUTES = {"/api/health", "/api/login", "/api/session", "/api/logout"}
 class App:
     """Everything the handlers need, created once."""
 
-    def __init__(self, store: MasterWorkbook, scheduler: SearchScheduler, port: int):
-        self.store, self.scheduler, self.port = store, scheduler, port
+    def __init__(self, store: MasterWorkbook, search: SearchJobs | None = None, port: int = 0):
+        self.store, self.port = store, port
+        self.search = search or SearchJobs(store)
         self.leads = Leads(store)
 
 
@@ -145,7 +149,9 @@ def make_handler(app: App | Callable[[], App], cloud: bool = False) -> type[Base
                 "/api/session": lambda: self._json(200, {"signed_in": not cloud or self._signed_in(), "cloud": cloud}),
                 "/api/data": self._data,
                 "/api/activity": lambda: self._json(200, get_app().leads.activity(num("page", 1), num("size", 50))),
-                "/api/search": lambda: self._json(200, get_app().scheduler.status()),
+                "/api/search": lambda: self._json(200, get_app().search.status()),
+                "/api/search/prompt": lambda: self._json(200, get_app().search.claude_prompt(
+                    (query.get("cluster") or [None])[0], (query.get("market") or [None])[0])),
                 "/api/search/history": lambda: self._json(200, {"runs": pipeline.run_history()[::-1]}),
                 "/api/workbook": self._download,
             }
@@ -160,7 +166,9 @@ def make_handler(app: App | Callable[[], App], cloud: bool = False) -> type[Base
             routes = {
                 "/api/update": self._update,
                 "/api/action": self._action,
-                "/api/search/run": self._search_run,
+                "/api/search/start": self._search_start,
+                "/api/search/step": self._search_step,
+                "/api/search/stop": lambda: self._json(200, {"job": get_app().search.stop()}),
                 "/api/agent/push": self._agent_push,
                 "/api/agent/pull": self._agent_pull,
             }
@@ -189,10 +197,18 @@ def make_handler(app: App | Callable[[], App], cloud: bool = False) -> type[Base
             d = self._body()
             self._json(200, {"lead": get_app().leads.act(d["id"], d["action"], d)})
 
-        def _search_run(self):
-            app = get_app()
-            started = app.scheduler.run_now(reason="manual")
-            self._json(202 if started else 409, {"started": started, **app.scheduler.status()})
+        def _search_start(self):
+            d = self._body()
+            job = get_app().search.start(str(d.get("mode") or "crawler"), d.get("cluster"), d.get("market"),
+                                         d.get("answer"), bool(d.get("find_emails", True)))
+            self._json(202, {"job": job})
+
+        def _search_step(self):
+            d = self._body()
+            try:
+                self._json(200, {"job": get_app().search.step(str(d.get("id") or ""))})
+            except Busy:
+                self._json(409, {"busy": True})
 
         def _agent_push(self):
             _, rows = get_app().leads.all()
@@ -271,7 +287,7 @@ def make_handler(app: App | Callable[[], App], cloud: bool = False) -> type[Base
 class _Server(ThreadingHTTPServer):
     daemon_threads = True
     # On Windows SO_REUSEADDR lets a second process bind the same port, so two copies of the app could run at once
-    # (two schedulers). Bind exclusively instead: a second copy fails to start.
+    # (two apps working on one workbook). Bind exclusively instead: a second copy fails to start.
     allow_reuse_address = sys.platform != "win32"
 
     def server_bind(self):

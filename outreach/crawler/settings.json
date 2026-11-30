@@ -1,9 +1,5 @@
 {
-  "_note": "Settings for the daily lead search inside the outreach app. Edits apply on the next search (no restart). A product cluster is searched only when 'enabled' is true: turn one on after clearing its 'before_running' checks in tools/lead_run/clusters.json. Free: discovery uses Claude Code on your existing plan, the crawl is plain HTTP, MX checks are DNS.",
-  "schedule": {
-    "enabled": true,
-    "daily_time": "09:30"
-  },
+  "_note": "Settings for the lead search (started with the dashboard's Find leads button; there is no schedule). Edits apply on the next search (no restart). A product cluster is searched only when 'enabled' is true: turn one on after clearing its 'before_running' checks in tools/lead_run/clusters.json. Free: discovery uses Claude Code on your existing plan, the crawl is plain HTTP, MX checks are DNS.",
   "daily_target": 20,
   "email_finder": {
     "_note": "First step of every search: find emails for companies already on file that have none. Each one found counts toward daily_target. Hunter is used only within the free plan: at most monthly_cap searches a month, always leaving keep_in_reserve credits for the procurement agent.",

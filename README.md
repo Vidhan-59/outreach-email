@@ -1,11 +1,11 @@
 # Sheetal Aromatics outreach app
 
-One local program that finds new export buyers every day and tracks the emails you send them.
+Finds new export buyers when you click **Find leads**, and tracks the emails you send them. Runs online (Vercel) or on the PC.
 
-- **Every day at 09:30** it finds up to 20 buyers with a published email, matched to the products they can buy from you. It first looks for emails for companies already on file that have none, then searches for new companies to make up the 20.
+- **Find leads** finds up to 20 buyers with a published email, matched to the products they can buy from you. It first looks for emails for companies already on file that have none, then finds new companies (crawler or your own Claude) to make up the 20. There is no schedule.
 - **The dashboard only lists companies with an email.** Companies without one wait in the workbook until the email finder succeeds.
 - **You send the emails yourself.** In the dashboard, click **Compose**, send from your own mailbox, then click **✓ Sent**.
-- **The Excel workbook stays the single record** of every lead, send, reply and outcome. You can still open it in Excel.
+- **The Excel workbook stays the single record** of every lead, send, reply and outcome (kept online in Neon). Use Download / Upload Excel to edit it in Excel.
 
 ## Open the dashboard
 
@@ -13,9 +13,9 @@ The app starts by itself, hidden, every time you sign in to Windows. Open **http
 
 ## Online version
 
-The dashboard also runs on Vercel, with the data in Neon. The daily 09:30 search still runs on the office PC,
-which saves to the same database. See [DEPLOY.md](DEPLOY.md): push to GitHub, import the repo in Vercel, connect
-the database, set a password.
+The dashboard runs on Vercel, with the data in Neon. Searches run when you click **Find leads** (no
+schedule), either by the crawler (public directories) or with your own Claude. See [DEPLOY.md](DEPLOY.md): push to
+GitHub, import the repo in Vercel, connect the database, set a password.
 
 ## Daily routine
 
