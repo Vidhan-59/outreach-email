@@ -243,8 +243,19 @@ class CloudWorkbook(MasterWorkbook):
         return float(meta.version) if meta else 0.0
 
     def modified(self) -> dt.datetime:
+        """When the online workbook was last saved, in local time. Accepts whatever form the database driver
+        returns (a datetime, epoch seconds or ISO text); falls back to now rather than failing the page."""
         meta = self._meta()
-        when = meta.updated if meta else dt.datetime.now(dt.timezone.utc)
+        when = meta.updated if meta else None
+        try:
+            if isinstance(when, (int, float)) and not isinstance(when, bool):
+                when = dt.datetime.fromtimestamp(when, dt.timezone.utc)
+            elif isinstance(when, str):
+                when = dt.datetime.fromisoformat(when)
+        except (ValueError, OverflowError, OSError):
+            when = None
+        if not isinstance(when, dt.datetime):
+            return dt.datetime.now()
         return when.astimezone().replace(tzinfo=None) if when.tzinfo else when
 
     def read(self, reader: Callable[[Workbook], T]) -> T:

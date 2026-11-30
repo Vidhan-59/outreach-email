@@ -49,6 +49,18 @@ XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 PUBLIC_ROUTES = {"/api/health", "/api/login", "/api/session", "/api/logout"}
 
 
+def _where(e: BaseException) -> str:
+    """' (at file.py:123 in function)' for the deepest frame of this app's own code, so an error report from the
+    online dashboard points at its cause (Vercel's logs aren't always at hand). Only shown to signed-in users."""
+    import traceback
+
+    frames = [f for f in traceback.extract_tb(e.__traceback__) if "outreach" in f.filename or "lead_run" in f.filename]
+    if not frames:
+        return ""
+    f = frames[-1]
+    return f" (at {f.filename.replace(chr(92), '/').rsplit('/', 1)[-1]}:{f.lineno} in {f.name})"
+
+
 class App:
     """Everything the handlers need, created once."""
 
@@ -138,7 +150,7 @@ def make_handler(app: App | Callable[[], App], cloud: bool = False) -> type[Base
                 self._json(400, {"error": str(e)})
             except Exception as e:  # noqa: BLE001
                 log.exception("Request failed: %s", self.path)
-                self._json(500, {"error": f"{type(e).__name__}: {e}"})
+                self._json(500, {"error": f"{type(e).__name__}: {e}{_where(e)}"})
 
         # ---------------------------------------------------------------- routes
         def do_GET(self):  # noqa: N802
