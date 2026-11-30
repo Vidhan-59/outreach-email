@@ -41,6 +41,9 @@ PAUSED_MINUTES = 3                     # no step for this long: the page was clo
 ABANDON_HOURS = 24
 MAX_TO_CHECK = 60                      # company websites read per search, at most
 SEEDS_PER_SEARCH = 4
+PROFILES_PER_SEARCH = 24               # member profile pages read per directory per search
+REMEMBER_DAYS = 120                    # a company the crawler checked isn't checked again for this long
+INDIAN = re.compile(r"\b(pvt\.?|private limited)\b", re.I)
 CLAUDE_URL = "https://claude.ai/new"
 TLD_COUNTRY = {"uk": "United Kingdom", "ae": "United Arab Emirates", "sa": "Saudi Arabia", "au": "Australia",
                "nl": "Netherlands", "fr": "France", "es": "Spain", "it": "Italy", "be": "Belgium", "pl": "Poland",
@@ -114,6 +117,12 @@ def _cluster_context(cluster_id: str, cfg: dict) -> dict:
 
 def _blocked(country: str) -> bool:
     return bool(country and country != "*" and country_info(country).get("block"))
+
+
+def _indian(c: dict) -> bool:
+    """Indian suppliers are likely competitors, not buyers (exhibitor lists include many)."""
+    return (domain(c.get("website")).endswith(".in") or bool(INDIAN.search(c.get("company") or ""))
+            or (c.get("country") or "").lower() == "india")
 
 
 # --------------------------------------------------------------------------- the search
@@ -198,7 +207,8 @@ class SearchJobs:
                "created": _now(), "updated": _now(), "lease_until": 0, "target": target, "remaining": target,
                "cluster": {"id": cl["id"], "name": cl["name"]}, "markets": [],
                "emails": {"todo": [], "results": {}, "found": [], "tried": 0, "hunter_used": 0},
-               "seeds": {"todo": [], "used": []}, "candidates": [], "seen": [], "done": 0, "total": 0}
+               "seeds": {"todo": [], "used": []}, "seed_offsets": {}, "candidates": [], "seen": [], "done": 0,
+               "total": 0}
 
         if mode == "claude":
             self.store.read(lambda wb: None)
@@ -383,20 +393,41 @@ class SearchJobs:
             pages = list(pool.map(lambda s: crawl.fetch_page(s["url"], crawl_cfg), batch))
         known = known_companies() + pipeline._pending_as_known()
         seen, skip = set(job["seen"]), tuple(cfg["skip_domains"])
+        checked = pipeline.load_state().get("checked_domains", {})
+        recent = (dt.date.today() - dt.timedelta(days=REMEMBER_DAYS)).isoformat()
+        del todo[: len(batch)]
         for seed, (html, final) in zip(batch, pages):
-            links = seeds.company_links(html, final or seed["url"], skip) if html else []
+            page = final or seed["url"]
+            if html and seed.get("profiles"):             # a list of member profiles: read a batch of them next
+                profiles = seeds.profile_links(html, page, seed["profiles"])
+                start = job["seed_offsets"].get(seed["url"], pipeline.load_state().get("seed_offsets", {}).get(seed["url"], 0))
+                start = start if start < len(profiles) else 0
+                chunk = profiles[start: start + PROFILES_PER_SEARCH]
+                job["seed_offsets"][seed["url"]] = start + len(chunk)
+                todo.extend({"url": p, "country": seed.get("country"), "skip": seed.get("skip", []), "first_only": True,
+                             "parent": seed["url"]} for p in chunk)
+                job["total"] = (job["total"] or 0) + len(chunk)
+                job["seeds"]["used"].append({"url": seed["url"], "links": len(chunk), "error": "", "profiles": True})
+                continue
+            links = seeds.company_links(html, page, skip + tuple(seed.get("skip", [])), seed.get("first_only", False)) \
+                if html else []
             for link in links:
                 if sum(1 for r in job["candidates"] if r["status"] == "to_crawl") >= MAX_TO_CHECK:
                     break
+                dom = crawl.registrable(domain(link["website"]))
+                if checked.get(dom, "") >= recent:
+                    job["skipped_checked"] = job.get("skipped_checked", 0) + 1
+                    continue
                 c = {"company": link["company"], "website": link["website"], "source_url": link["source_url"],
                      "country": "" if seed.get("country") in (None, "", "*") else seed["country"],
                      "name_from_domain": link["name_from_domain"]}
-                reason = pipeline.precheck(c, known, seen, skip)
+                reason = pipeline.precheck(c, known, seen, skip) or \
+                    ("Indian company (likely a competitor)" if _indian(c) else "")
                 job["candidates"].append({"candidate": c, "status": "rejected" if reason else "to_crawl",
                                           "reason": reason})
-            job["seeds"]["used"].append({"url": seed["url"], "links": len(links),
-                                         "error": "" if html else "page not readable"})
-        del todo[: len(batch)]
+            if not seed.get("parent"):
+                job["seeds"]["used"].append({"url": seed["url"], "links": len(links),
+                                             "error": "" if html else "page not readable"})
         job["seen"] = sorted(seen)
         job["done"] += len(batch)
         if not todo:
@@ -410,7 +441,8 @@ class SearchJobs:
         seen, skip = set(job["seen"]), tuple(cfg["skip_domains"])
         for r in job["candidates"]:
             if r["status"] == "new":
-                reason = pipeline.precheck(r["candidate"], known, seen, skip)
+                reason = pipeline.precheck(r["candidate"], known, seen, skip) or \
+                    ("Indian company (likely a competitor)" if _indian(r["candidate"]) else "")
                 r.update(status="rejected" if reason else "to_crawl", reason=reason)
         job["seen"] = sorted(seen)
         self._enter(job, "crawl", sum(1 for r in job["candidates"] if r["status"] == "to_crawl"))
@@ -449,6 +481,8 @@ class SearchJobs:
             reason = ""
             if _blocked(c.get("country") or ""):
                 reason = country_info(c["country"])["block"]
+            elif _indian(c):
+                reason = "Indian company (likely a competitor)"
             elif c.get("name_from_domain") and (dup := duplicate_of(c, known)):
                 reason = dup
             else:
@@ -520,6 +554,14 @@ class SearchJobs:
         used = state.setdefault("seed_last_used", {})
         for s in job["seeds"]["used"]:
             used[s["url"]] = today.isoformat()
+        state.setdefault("seed_offsets", {}).update(job.get("seed_offsets", {}))
+        if job["mode"] == "crawler":       # companies checked now aren't read again by the next searches
+            keep = (today - dt.timedelta(days=REMEMBER_DAYS)).isoformat()
+            checked = {d: day for d, day in state.get("checked_domains", {}).items() if day >= keep}
+            for r in results:
+                if r["status"] != "not checked":
+                    checked[crawl.registrable(domain(r["candidate"].get("website")))] = today.isoformat()
+            state["checked_domains"] = checked
         pipeline.save_state(state)
         pipeline._append_history({
             "date": today.isoformat(), "cluster": job["cluster"]["id"] if results else "",

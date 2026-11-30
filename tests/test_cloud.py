@@ -217,6 +217,36 @@ class CloudServerTest(CloudCase):
             self.assertEqual(self.call("GET", "/api/data")[0], 503)
 
 
+class WsgiEntryTest(CloudCase):
+    """app.py / web/wsgi.py: what Vercel's Python preset runs (page and API through one WSGI app)."""
+
+    def call(self, app, method, path, body=b"", headers=None):
+        from wsgiref.util import setup_testing_defaults
+        environ = {"REQUEST_METHOD": method, "PATH_INFO": path.split("?")[0],
+                   "QUERY_STRING": path.split("?")[1] if "?" in path else "", "wsgi.input": io.BytesIO(body),
+                   "CONTENT_LENGTH": str(len(body)), "CONTENT_TYPE": "application/json", "HTTP_HOST": "dash.example"}
+        environ.update({"HTTP_" + k.upper().replace("-", "_"): v for k, v in (headers or {}).items()})
+        setup_testing_defaults(environ)
+        seen = {}
+        out = b"".join(app(environ, lambda status, hdrs: seen.update(status=status, headers=dict(hdrs))))
+        return int(seen["status"].split()[0]), seen["headers"], out
+
+    def test_page_login_and_api(self):
+        from outreach.web.wsgi import wsgi_app
+        application = App(self.store)
+        app = wsgi_app(make_handler(lambda: application, cloud=True))
+        status, headers, body = self.call(app, "GET", "/")
+        self.assertEqual(status, 200)
+        self.assertIn(b"login-form", body)
+        self.assertEqual(self.call(app, "GET", "/api/data")[0], 401)
+        status, headers, _ = self.call(app, "POST", "/api/login", json.dumps({"password": PASSWORD}).encode())
+        self.assertEqual(status, 200)
+        cookie = headers["Set-Cookie"].split(";")[0]
+        status, _, body = self.call(app, "GET", "/api/activity?page=1&size=5", headers={"Cookie": cookie})
+        self.assertEqual((status, json.loads(body)["size"]), (200, 5))
+        self.assertNotIn("Connection", headers)                   # no hop-by-hop headers in a WSGI response
+
+
 class SimpleSetupTest(CloudCase):
     """Vercel needs only the database and DASHBOARD_PASSWORD: no session secret, no hash."""
 

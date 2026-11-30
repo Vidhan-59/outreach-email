@@ -1,0 +1,37 @@
+{
+  "_note": "Public pages that list companies with links to their own websites, read by 'Find leads > Search automatically'. Each search reads up to 4 of a product group's pages, least recently used first. country: where the listed companies are (* = several countries; the crawler then reads it from each company's site). skip: links on the page that are not member companies. profiles: the member list links to profile pages starting with this path; each search reads a batch of them. Checked with the app's crawler on 2026-11-30.",
+  "C01": [
+    {"url": "https://www.ifrauk.org/membership", "country": "United Kingdom", "what": "IFRA UK (British fragrance association) members"},
+    {"url": "https://www.ukflavourassociation.org/about-us/meet-our-members/", "country": "United Kingdom", "what": "UK Flavour Association members", "skip": ["hexagonwebworks.com", "formpak-software.com", "asdsoftware.com"]},
+    {"url": "https://members.femaflavor.org/organization_list", "country": "United States", "what": "FEMA (US flavor manufacturers) member organizations"},
+    {"url": "https://www.prodarom.com/nos-adherents/", "country": "France", "what": "PRODAROM (French fragrance raw-material makers) members"},
+    {"url": "https://www.sniaa.org/adherents/", "country": "France", "what": "SNIAA (French flavour industry) members, page 1"},
+    {"url": "https://www.sniaa.org/adherents/page/2/", "country": "France", "what": "SNIAA members, page 2"},
+    {"url": "https://www.sniaa.org/adherents/page/3/", "country": "France", "what": "SNIAA members, page 3"},
+    {"url": "https://www.sniaa.org/adherents/page/4/", "country": "France", "what": "SNIAA members, page 4"},
+    {"url": "https://www.sniaa.org/adherents/page/5/", "country": "France", "what": "SNIAA members, page 5"},
+    {"url": "https://www.sniaa.org/adherents/page/6/", "country": "France", "what": "SNIAA members, page 6"},
+    {"url": "https://www.aefaa.com/asociados/", "country": "Spain", "what": "AEFAA (Spanish flavour & fragrance makers) members"},
+    {"url": "https://nea-nederland.nl/leden/", "country": "Netherlands", "what": "NEA (Dutch flavour & fragrance association) members"},
+    {"url": "https://aroma-be.org/our-members", "country": "Belgium", "what": "Belgian flavour association members", "skip": ["coca-cola.com", "colgatepalmolive.be"]},
+    {"url": "https://accord.asn.au/members", "country": "Australia", "what": "Accord Australasia (cosmetics, fragrance, hygiene) members"},
+    {"url": "https://www.simppar.fr/fr/page/Liste-des-exposants", "country": "*", "what": "SIMPPAR (Paris perfumery raw-materials show) exhibitors"}
+  ],
+  "C02": [
+    {"url": "https://www.socma.org/forms/MemberDirectory/viewMemberDirectoryAll", "country": "United States", "what": "SOCMA (US specialty & fine chemical makers) members", "skip": ["bpsalliance.org", "pigments.org", "socmashow.com"]},
+    {"url": "https://croplifeamerica.org/membership/", "country": "United States", "what": "CropLife America (agrochemical makers) members", "skip": ["farmervoicesmatter.org"]},
+    {"url": "https://www.fecc.org/about-fecc/company-members/", "country": "*", "what": "FECC (European chemical distributors) company members"},
+    {"url": "https://efcg.cefic.org/about-us/membership/", "country": "*", "what": "EFCG (European fine chemicals, APIs, CDMOs) members", "skip": ["afaquim.org", "ibec.ie", "bpi.de"]},
+    {"url": "https://apic.cefic.org/about-us/members/", "country": "*", "what": "APIC (active pharmaceutical ingredient makers) members", "skip": ["apicmembers.org", "abifina.org.br", "abiquifi.org.br", "afaquim.org"]},
+    {"url": "https://www.chemical.org.uk/members-directory/", "country": "United Kingdom", "what": "Chemical Business Association (UK chemical distributors)", "profiles": "/members-directory/"},
+    {"url": "https://www.cia.org.uk/chemicalsnorthwest/membership/our-members", "country": "United Kingdom", "what": "Chemicals Northwest (UK chemical cluster) members", "skip": ["cia-online.org.uk"]},
+    {"url": "https://vhcp.nl/lidmaatschap/leden/", "country": "Netherlands", "what": "VHCP (Dutch chemical distributors) members"},
+    {"url": "https://www.vnci.nl/leden", "country": "Netherlands", "what": "VNCI (Dutch chemical industry) members", "profiles": "/leden/lid", "skip": ["c3.nl", "chemistrynl.com", "veiligheidvoorop.nu"]},
+    {"url": "https://bacd.be/leden/", "country": "Belgium", "what": "BACD (Belgian chemical distributors) members"},
+    {"url": "https://www.aecq.es/nuestros-asociados/", "country": "Spain", "what": "AECQ (Spanish chemical distributors) members", "skip": ["congresoaecq.es", "worldlex.net"]},
+    {"url": "https://www.ufcc.fr/annuaire/", "country": "France", "what": "UFCC (French chemical distributors) directory", "profiles": "/annuaire/"},
+    {"url": "https://pipc.org.pl/czlonkowie/", "country": "Poland", "what": "Polish Chamber of Chemical Industry members", "skip": ["kongrespolskachemia.pl", "rc.com.pl"]},
+    {"url": "https://chemistryaustralia.org.au/about/members", "country": "Australia", "what": "Chemistry Australia members"},
+    {"url": "https://www.croplife.org.au/about/our-members/", "country": "Australia", "what": "CropLife Australia (agrochemical makers) members"}
+  ]
+}

@@ -2,7 +2,7 @@
 
 Local (python -m outreach): listens on 127.0.0.1 only and rejects requests from other sites (Origin and Host
 checks), so only this PC's browser can use it.
-Online (Vercel, api/index.py): every API call needs the login cookie (auth.py), and requests from other sites are
+Online (Vercel, app.py -> web/wsgi.py): every API call needs the login cookie (auth.py), and requests from other sites are
 refused (Origin must match the dashboard's own host; the cookie is SameSite=Strict).
 
 GET  /api/health                      app id + version (used to detect an already-running app)

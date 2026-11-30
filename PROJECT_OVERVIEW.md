@@ -12,7 +12,7 @@ Sheetal Aromatics (Ahmedabad, India, est. 2005) supplies and exports raw materia
 
 ```
 ┌──────────────── Vercel (or python -m outreach on the PC) ────────────────┐
-│  api/index.py ─ web/server.py ⇄ browser dashboard (password login)        │
+│  app.py ─ web/wsgi.py ─ web/server.py ⇄ browser dashboard (password login)│
 │        └─ search_jobs.py   "Find leads" (no schedule), short steps driven  │
 │              │             by the open page                               │
 │              ├─ crawler/emailfind  emails for companies on file           │
