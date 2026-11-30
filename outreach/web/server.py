@@ -1,5 +1,9 @@
-"""Local HTTP server: serves the dashboard page and a small JSON API. Listens on 127.0.0.1 only and rejects
-requests from other sites (Origin and Host checks), so only this PC's browser can use it.
+"""The dashboard's HTTP handler: the page and a small JSON API.
+
+Local (python -m outreach): listens on 127.0.0.1 only and rejects requests from other sites (Origin and Host
+checks), so only this PC's browser can use it.
+Online (Vercel, api/index.py): every API call needs the login cookie (auth.py), and requests from other sites are
+refused (Origin must match the dashboard's own host; the cookie is SameSite=Strict).
 
 GET  /api/health                      app id + version (used to detect an already-running app)
 GET  /api/data                        all leads, columns, dropdown options, email-finder counts
@@ -10,6 +14,9 @@ POST /api/update   {id, changes, label}
 POST /api/action   {id, action, owner?, subject?}
 POST /api/search/run                  start a lead search now
 POST /api/agent/push | /api/agent/pull   optional procurement-agent sync (only when agent-sync.json exists)
+GET  /api/workbook                    download the workbook (.xlsx)
+POST /api/workbook                    online only: replace the workbook with an uploaded .xlsx (old one kept as backup)
+POST /api/login {password} | /api/logout, GET /api/session    online only
 """
 from __future__ import annotations
 
@@ -24,15 +31,20 @@ from typing import Callable
 from urllib.parse import parse_qs, urlparse
 
 from .. import APP_ID, __version__, paths
+from ..cloud_search import DispatchError
 from ..crawler import emailfind, pipeline
 from ..crawler import settings as search_settings
 from ..integrations import agent_sync
 from ..leads import LeadError, Leads
 from ..scheduler import SearchScheduler
 from ..workbook import MasterWorkbook, WorkbookLocked, activity_sheet, headers
+from . import auth
 
 log = logging.getLogger(__name__)
 LOCAL_HOSTS = {"localhost", "127.0.0.1"}
+MAX_UPLOAD = 4_000_000          # Vercel accepts request bodies up to 4.5 MB
+XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+PUBLIC_ROUTES = {"/api/health", "/api/login", "/api/session", "/api/logout"}
 
 
 class App:
@@ -43,7 +55,11 @@ class App:
         self.leads = Leads(store)
 
 
-def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
+def make_handler(app: App | Callable[[], App], cloud: bool = False) -> type[BaseHTTPRequestHandler]:
+    """`app` may be a function that builds the App on first use (online: a missing setting becomes a clear error
+    on the page instead of a crash at start-up)."""
+    get_app = app if callable(app) and not isinstance(app, App) else (lambda: app)
+
     class Handler(BaseHTTPRequestHandler):
         server_version = f"SheetalOutreach/{__version__}"
 
@@ -75,11 +91,44 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
             origin = self.headers.get("Origin")
             return host in LOCAL_HOSTS and (not origin or urlparse(origin).hostname in LOCAL_HOSTS)
 
-        def _guard(self, fn: Callable[[], None]) -> None:
-            if not self._local_request():
+        def _same_origin(self) -> bool:
+            """Online: a browser request from another site carries that site's Origin: refuse it."""
+            origin = self.headers.get("Origin")
+            host = (self.headers.get("X-Forwarded-Host") or self.headers.get("Host") or "").split(",")[0].strip()
+            return not origin or urlparse(origin).netloc == host
+
+        def _client_ip(self) -> str:
+            fwd = self.headers.get("X-Forwarded-For") or self.headers.get("X-Real-IP") or ""
+            return fwd.split(",")[0].strip() or self.client_address[0]
+
+        def _signed_in(self) -> bool:
+            return auth.valid_token(auth.token_from(self.headers.get("Cookie")))
+
+        def _route(self) -> tuple[str, dict]:
+            """Path and query. On Vercel every /api/* call is sent to one function with the original path in
+            __route (vercel.json)."""
+            url = urlparse(self.path)
+            query = parse_qs(url.query)
+            path = query.pop("__route", [url.path])[0]
+            return ("/" + path.lstrip("/")) if path else url.path, query
+
+        def _guard(self, fn: Callable[[], None], path: str = "") -> None:
+            if not cloud and not self._local_request():
                 return self._json(403, {"error": "Forbidden"})
             try:
+                if cloud:
+                    if not self._same_origin():
+                        return self._json(403, {"error": "Forbidden"})
+                    auth.check_config()
+                    if path not in PUBLIC_ROUTES and not self._signed_in():
+                        return self._json(401, {"error": "Please log in."})
                 fn()
+            except auth.NotConfigured as e:
+                self._json(503, {"error": f"The online dashboard is not set up yet: {e}"})
+            except auth.LockedOut as e:
+                self._json(429, {"error": str(e)})
+            except DispatchError as e:
+                self._json(400, {"error": str(e)})
             except WorkbookLocked as e:
                 self._json(423, {"error": str(e)})
             except KeyError as e:
@@ -92,22 +141,25 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
 
         # ---------------------------------------------------------------- routes
         def do_GET(self):  # noqa: N802
-            url = urlparse(self.path)
-            path, query = url.path, parse_qs(url.query)
+            path, query = self._route()
             num = lambda k, d: int(query[k][0]) if query.get(k, [""])[0].isdigit() else d  # noqa: E731
             routes = {
                 "/api/health": lambda: self._json(200, {"app": APP_ID, "version": __version__}),
+                "/api/session": lambda: self._json(200, {"signed_in": not cloud or self._signed_in(), "cloud": cloud}),
                 "/api/data": self._data,
-                "/api/activity": lambda: self._json(200, app.leads.activity(num("page", 1), num("size", 50))),
-                "/api/search": lambda: self._json(200, app.scheduler.status()),
+                "/api/activity": lambda: self._json(200, get_app().leads.activity(num("page", 1), num("size", 50))),
+                "/api/search": lambda: self._json(200, get_app().scheduler.status()),
                 "/api/search/history": lambda: self._json(200, {"runs": pipeline.run_history()[::-1]}),
+                "/api/workbook": self._download,
             }
             if path in routes:
-                return self._guard(routes[path])
+                return self._guard(routes[path], path)
+            if path.startswith("/api/"):
+                return self._json(404, {"error": "Not found"})
             return self._static(path)
 
         def do_POST(self):  # noqa: N802
-            path = urlparse(self.path).path
+            path, _ = self._route()
             routes = {
                 "/api/update": self._update,
                 "/api/action": self._action,
@@ -115,39 +167,91 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
                 "/api/agent/push": self._agent_push,
                 "/api/agent/pull": self._agent_pull,
             }
+            if cloud:
+                routes.update({"/api/login": self._login, "/api/logout": self._logout, "/api/workbook": self._upload})
             if path not in routes:
                 return self._json(404, {"error": "Not found"})
-            return self._guard(routes[path])
+            return self._guard(routes[path], path)
 
         def _data(self):
+            app = get_app()
             columns, rows = app.leads.all()
             self._json(200, {
                 "columns": columns, "rows": rows, "options": app.leads.options(),
-                "file": str(app.store.path), "modified": app.store.modified().strftime("%d %b %Y, %H:%M"),
+                "file": "Online workbook (Neon)" if cloud else str(app.store.path),
+                "modified": app.store.modified().strftime("%d %b %Y, %H:%M"), "cloud": cloud,
                 "today": dt.date.today().isoformat(), "agent": agent_sync.config() is not None,
                 "email_finder": emailfind.overview(rows, search_settings.load()),
             })
 
         def _update(self):
             d = self._body()
-            self._json(200, {"lead": app.leads.update(d["id"], d.get("changes") or {}, d.get("label") or "Edited")})
+            self._json(200, {"lead": get_app().leads.update(d["id"], d.get("changes") or {}, d.get("label") or "Edited")})
 
         def _action(self):
             d = self._body()
-            self._json(200, {"lead": app.leads.act(d["id"], d["action"], d)})
+            self._json(200, {"lead": get_app().leads.act(d["id"], d["action"], d)})
 
         def _search_run(self):
+            app = get_app()
             started = app.scheduler.run_now(reason="manual")
             self._json(202 if started else 409, {"started": started, **app.scheduler.status()})
 
         def _agent_push(self):
-            _, rows = app.leads.all()
+            _, rows = get_app().leads.all()
             self._json(200, agent_sync.push(rows))
 
         def _agent_pull(self):
             payload = agent_sync.fetch_contacts()
-            summary = app.store.edit(lambda wb: agent_sync.apply_pull(wb, payload, headers, activity_sheet))
+            summary = get_app().store.edit(lambda wb: agent_sync.apply_pull(wb, payload, headers, activity_sheet))
             self._json(200, summary)
+
+        # ---------------------------------------------------------------- workbook file and login
+        def _download(self):
+            body = get_app().store.download()
+            self.send_response(200)
+            self.send_header("Content-Type", XLSX)
+            self.send_header("Content-Disposition",
+                             f'attachment; filename="outreach-master-{dt.date.today().isoformat()}.xlsx"')
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _upload(self):
+            n = int(self.headers.get("Content-Length") or 0)
+            if not 0 < n <= MAX_UPLOAD:
+                raise LeadError("Upload an .xlsx file of up to 4 MB.")
+            data = self.rfile.read(n)
+            if not data.startswith(b"PK"):
+                raise LeadError("That is not an Excel (.xlsx) file.")
+            app = get_app()
+            app.store.replace(data)
+            _, rows = app.leads.all()
+            self._json(200, {"ok": True, "rows": len(rows)})
+
+        def _login(self):
+            d = self._body()
+            token = auth.login(str(d.get("password") or ""), self._client_ip())
+            if not token:
+                return self._json(401, {"error": "Wrong password."})
+            body = json.dumps({"ok": True}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Set-Cookie", auth.cookie_header(token))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _logout(self):
+            body = b'{"ok": true}'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Set-Cookie", auth.cookie_header("", max_age=0))
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
 
         def _static(self, path: str):
             rel = "index.html" if path in ("/", "") else path.lstrip("/")

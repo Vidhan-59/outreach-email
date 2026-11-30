@@ -163,6 +163,9 @@ class MailServerTest(unittest.TestCase):
         self.assertTrue(rules.mail_exchangers_ok(null + real))
         self.assertFalse(rules.mail_exchangers_ok("*** can't find acme.invalid: Non-existent domain"))
         self.assertFalse(rules.mail_exchangers_ok("acme.com\tMX preference = 0, mail exchanger = .\n"))
+        # Linux nslookup (GitHub Actions) puts the preference after the "="
+        self.assertTrue(rules.mail_exchangers_ok("acme.com\tmail exchanger = 10 mx1.acme.com.\n"))
+        self.assertFalse(rules.mail_exchangers_ok("example.com\tmail exchanger = 0 .\n"))
 
 
 class ClaudeCliTest(unittest.TestCase):

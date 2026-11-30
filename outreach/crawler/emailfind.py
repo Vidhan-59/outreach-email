@@ -21,8 +21,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from typing import Callable, Optional
 
-from .. import paths
-from ..fileutil import write_text_atomic
+from .. import paths, storage
 from ..integrations import hunter as hunter_api
 from ..workbook import EMAIL_ADDED, SHEET, MasterWorkbook, WorkbookLocked, headers, log_activity
 from . import crawl, discover, rules
@@ -63,8 +62,10 @@ def settings(cfg: dict) -> dict:
 
 def load_state() -> dict:
     try:
-        state = json.loads(STATE_FILE.read_text(encoding="utf-8"))
-    except (FileNotFoundError, json.JSONDecodeError):
+        state = json.loads(storage.read_text(STATE_FILE) or "{}")
+    except json.JSONDecodeError:
+        state = {}
+    if not isinstance(state, dict):
         state = {}
     state.setdefault("leads", {})
     state.setdefault("hunter", {})
@@ -73,8 +74,7 @@ def load_state() -> dict:
 
 
 def save_state(state: dict) -> None:
-    STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
-    write_text_atomic(STATE_FILE, json.dumps(state, indent=1, ensure_ascii=False, default=str))
+    storage.write_text(STATE_FILE, json.dumps(state, indent=1, ensure_ascii=False, default=str))
 
 
 # --------------------------------------------------------------------------- who needs an email

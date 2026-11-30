@@ -25,8 +25,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Callable, Optional
 
-from .. import paths
-from ..fileutil import write_text_atomic
+from .. import paths, storage
 from ..workbook import MasterWorkbook, WorkbookLocked, append_leads
 from . import crawl, discover, emailfind, match, rules
 from . import settings as search_settings
@@ -52,20 +51,19 @@ class SearchError(Exception):
 # --------------------------------------------------------------------------- state and history
 def load_state() -> dict:
     try:
-        return json.loads(STATE_FILE.read_text(encoding="utf-8"))
-    except (FileNotFoundError, json.JSONDecodeError):
+        state = json.loads(storage.read_text(STATE_FILE) or "{}")
+    except json.JSONDecodeError:
         return {}
+    return state if isinstance(state, dict) else {}
 
 
 def save_state(state: dict) -> None:
-    write_text_atomic(STATE_FILE, json.dumps(state, indent=1, ensure_ascii=False, default=str))
+    storage.write_text(STATE_FILE, json.dumps(state, indent=1, ensure_ascii=False, default=str))
 
 
 def run_history() -> list[dict]:
-    if not RUN_LOG.exists():
-        return []
-    with open(RUN_LOG, encoding="utf-8-sig", newline="") as f:        # utf-8-sig: Excel may have added a BOM
-        return list(csv.DictReader(f))
+    text = storage.read_text(RUN_LOG)           # a BOM Excel may have added is dropped
+    return list(csv.DictReader(io.StringIO(text, newline=""))) if text else []
 
 
 def _append_history(row: dict) -> None:
@@ -77,9 +75,9 @@ def _append_history(row: dict) -> None:
         w = csv.DictWriter(out, fieldnames=list(dict.fromkeys(fields)), extrasaction="ignore")
         w.writeheader()
         w.writerows(rows)
-        write_text_atomic(RUN_LOG, out.getvalue())
-    except OSError as e:
-        log.warning("Couldn't update %s (open in Excel?): %s", RUN_LOG.name, e)
+        storage.write_text(RUN_LOG, out.getvalue())
+    except Exception as e:  # noqa: BLE001 - a file open in Excel, or the database briefly unreachable
+        log.warning("Couldn't update %s: %s", RUN_LOG.name, e)
 
 
 # --------------------------------------------------------------------------- rotation
@@ -143,25 +141,24 @@ def cluster_overview(cfg: dict | None = None) -> list[dict]:
 
 # --------------------------------------------------------------------------- parked leads (Excel was open)
 def merge_pending(store: MasterWorkbook) -> int:
-    if not PENDING_FILE.exists():
+    text = storage.read_text(PENDING_FILE)
+    if not text:
         return 0
-    rows = json.loads(PENDING_FILE.read_text(encoding="utf-8"))
+    rows = json.loads(text)
     try:
         added = store.edit(lambda wb: append_leads(wb, rows))
     except WorkbookLocked:
         log.info("%d parked leads still waiting: the workbook is open in Excel", len(rows))
         return 0
-    PENDING_FILE.unlink()
+    storage.delete(PENDING_FILE)
     log.info("Added %d parked leads from an earlier search", len(added))
     return len(added)
 
 
 def _pending_as_known() -> list[tuple]:
     """Parked rows in the same shape as known_companies(), so the next search doesn't find them again."""
-    if not PENDING_FILE.exists():
-        return []
     try:
-        rows = json.loads(PENDING_FILE.read_text(encoding="utf-8"))
+        rows = json.loads(storage.read_text(PENDING_FILE) or "[]")
     except json.JSONDecodeError:
         return []
     return [(r.get("Company") or "", domain(r.get("Website")), domain(r.get("Primary email")), r.get("Country"),
@@ -169,8 +166,8 @@ def _pending_as_known() -> list[tuple]:
 
 
 def _park(rows: list[dict]) -> None:
-    parked = json.loads(PENDING_FILE.read_text(encoding="utf-8")) if PENDING_FILE.exists() else []
-    write_text_atomic(PENDING_FILE, json.dumps(parked + rows, ensure_ascii=False, indent=1, default=str))
+    parked = json.loads(storage.read_text(PENDING_FILE) or "[]")
+    storage.write_text(PENDING_FILE, json.dumps(parked + rows, ensure_ascii=False, indent=1, default=str))
 
 
 # --------------------------------------------------------------------------- the run
@@ -183,7 +180,8 @@ def run(store: MasterWorkbook, *, cluster: str | None = None, markets: list[str]
     per_market = per_market or cfg["candidates_per_market"]
     target = target or cfg["daily_target"]
     today = dt.date.today()
-    paths.RUNS.mkdir(parents=True, exist_ok=True)
+    if not storage.cloud():
+        paths.RUNS.mkdir(parents=True, exist_ok=True)
     if not dry_run:
         merge_pending(store)
 
@@ -317,10 +315,10 @@ def run(store: MasterWorkbook, *, cluster: str | None = None, markets: list[str]
             r["status"] = "added" if r["id"] else ("parked" if parked else "skipped (already on file)")
 
     try:      # the leads are already in the workbook: a run file that can't be written must not undo the search
-        write_text_atomic(run_file, json.dumps({"date": today.isoformat(), "cluster": cl["id"], "markets": markets,
+        storage.write_text(run_file, json.dumps({"date": today.isoformat(), "cluster": cl["id"], "markets": markets,
                                                 "sanctions_lists": sanctions_date, "results": results},
                                                ensure_ascii=False, indent=1, default=str))
-    except OSError as e:
+    except Exception as e:  # noqa: BLE001
         log.warning("Couldn't save the run file %s: %s", run_file.name, e)
     added_rows = [r for r in chosen if r.get("status") == "added"]
     rejected = Counter(re.split(r"\s*\(| '|:", r["reason"])[0] for r in results if r["status"] == "rejected")

@@ -1,0 +1,7 @@
+# The procurement agent is its own Vercel project; tests and local scripts aren't deployed.
+procurement-agent
+tests
+scripts
+start-dashboard.bat
+data-location.txt
+*.xlsx

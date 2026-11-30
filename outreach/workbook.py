@@ -107,6 +107,10 @@ class MasterWorkbook:
             finally:
                 wb.close()
 
+    def download(self) -> bytes:
+        with self._lock:
+            return self.path.read_bytes()
+
     def read_activity(self, offset: int = 0, limit: int = 300) -> tuple[list[dict], int]:
         """A page of the Activity log, newest first, and the total number of entries."""
         def reader(wb):
@@ -187,6 +191,118 @@ class MasterWorkbook:
         if self.needs_upgrade():
             self.edit(ensure_schema)
             log.info("Workbook upgraded (columns %s, follow-up formulas)", ", ".join(NEW_COLUMNS))
+
+
+class CloudWorkbook(MasterWorkbook):
+    """The same workbook kept online (storage.py blob store) instead of on disk.
+
+    Reads use a local copy (paths.MASTER, so the /lead-run helpers that open the file directly see it too), refreshed
+    whenever the online version changes. A save is accepted only if nobody saved since this copy was loaded;
+    otherwise the change is applied again on the newer copy. The version replaced is kept as a backup."""
+
+    META_TTL = 2.0      # seconds a version check is reused (one page load asks several times)
+
+    def __init__(self, blobs=None, cache: Path | None = None):
+        super().__init__(path=cache or paths.MASTER, backups=paths.BACKUPS)
+        from . import storage
+        self.blobs = blobs or storage.blobs()
+        self.name = storage.WORKBOOK_BLOB
+        self._version: int | None = None
+        self._updated: dt.datetime | None = None
+        self._checked = (0.0, None)
+
+    # ------------------------------------------------------------------ the local copy
+    def _meta(self):
+        at, meta = self._checked
+        if meta is None or time.monotonic() - at > self.META_TTL:
+            meta = self.blobs.meta(self.name)
+            self._checked = (time.monotonic(), meta)
+        return meta
+
+    def _sync(self) -> None:
+        meta = self._meta()
+        if meta is None:
+            raise FileNotFoundError("The workbook is not online yet: run 'python -m outreach cloud-init' on the PC.")
+        if meta.version != self._version or not self.path.exists():
+            blob = self.blobs.get(self.name)
+            self._store_copy(blob.data, blob.version, blob.updated)
+
+    def _store_copy(self, data: bytes, version: int, updated) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.path.with_name(self.path.name + ".tmp")
+        tmp.write_bytes(data)
+        os.replace(tmp, self.path)
+        self._version, self._updated = version, updated
+
+    # ------------------------------------------------------------------ reading
+    def exists(self) -> bool:
+        return self._meta() is not None
+
+    def mtime(self) -> float:
+        meta = self._meta()
+        return float(meta.version) if meta else 0.0
+
+    def modified(self) -> dt.datetime:
+        meta = self._meta()
+        when = meta.updated if meta else dt.datetime.now(dt.timezone.utc)
+        return when.astimezone().replace(tzinfo=None) if when.tzinfo else when
+
+    def read(self, reader: Callable[[Workbook], T]) -> T:
+        with self._lock:
+            self._sync()
+            return super().read(reader)
+
+    def download(self) -> bytes:
+        with self._lock:
+            self._sync()
+            return self.path.read_bytes()
+
+    # ------------------------------------------------------------------ writing
+    def edit(self, change: Callable[[Workbook], T], retries: int = 4) -> T:
+        import io
+
+        with self._lock:
+            for _ in range(retries):
+                self._checked = (0.0, None)                 # always save against the latest version
+                self._sync()
+                before = self.path.read_bytes()
+                wb = load_workbook(self.path)
+                result = change(wb)
+                buf = io.BytesIO()
+                wb.save(buf)
+                version = self.blobs.put(self.name, buf.getvalue(), expect=self._version)
+                if version is not None:
+                    self.blobs.backup(self.name, before)
+                    self._store_copy(buf.getvalue(), version, dt.datetime.now(dt.timezone.utc))
+                    self._checked = (0.0, None)
+                    return result
+                log.info("The online workbook changed while saving; applying the change again on the new copy")
+            raise RuntimeError("The workbook kept changing while saving. Try again in a moment.")
+
+    def replace(self, data: bytes) -> None:
+        """Replaces the online workbook with an uploaded file (checked first); the current one becomes a backup."""
+        import io
+
+        wb = load_workbook(io.BytesIO(data))
+        try:
+            if SHEET not in wb.sheetnames or not {"ID", "Company", "Primary email"} <= set(headers(wb[SHEET])):
+                raise ValueError(f"This file has no '{SHEET}' sheet with ID, Company and Primary email columns.")
+        finally:
+            wb.close()
+        with self._lock:
+            current = self.blobs.get(self.name)
+            if current is not None:
+                self.blobs.backup(self.name, current.data)
+            version = self.blobs.put(self.name, data)
+            self._store_copy(data, version, dt.datetime.now(dt.timezone.utc))
+            self._checked = (0.0, None)
+        self.upgrade()                                        # new columns / IDs for rows typed in Excel
+
+
+def open_store() -> MasterWorkbook:
+    """The workbook for this process: online when OUTREACH_STORAGE=postgres, else the local file."""
+    from . import storage
+    return CloudWorkbook() if storage.cloud() else MasterWorkbook()
 
 
 def ensure_schema(wb: Workbook) -> None:

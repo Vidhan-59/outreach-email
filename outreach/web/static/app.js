@@ -87,8 +87,58 @@ function toast(msg, { error = false, action = null, ms } = {}) {
 async function api(path, body) {
   const res = await fetch(path, body ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {});
   const data = await res.json().catch(() => ({}));
+  if (res.status === 401 && path !== "/api/login") { showLogin(); throw new Error("Please log in."); }
   if (!res.ok && res.status !== 409) throw new Error(data.error || `Request failed (${res.status})`);
   return data;
+}
+
+/* ------------------------------------------------------------------ online login (Vercel) */
+function showLogin(message = "") {
+  const d = $("#login");
+  $("#login-error").textContent = message;
+  if (!d.open) d.showModal();
+  $("#login-password").focus();
+}
+
+$("#login").addEventListener("cancel", (e) => e.preventDefault());       // Esc must not skip the login
+$("#login-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  $("#login-submit").disabled = true;
+  try {
+    const res = await fetch("/api/login", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ password: $("#login-password").value }) });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) return showLogin(data.error || `Login failed (${res.status})`);
+    $("#login-password").value = "";
+    $("#login").close();
+    load({ keepDrawer: false });
+    loadSearch();
+  } finally {
+    $("#login-submit").disabled = false;
+  }
+});
+
+async function logout() {
+  await fetch("/api/logout", { method: "POST" }).catch(() => {});
+  location.reload();
+}
+
+/** Online: replace the workbook with an edited copy (the current one is kept as a backup). */
+async function uploadWorkbook(file) {
+  if (!file) return;
+  if (!confirm(`Replace the online workbook with "${file.name}"?\n\nChanges made in the dashboard since you downloaded it will be lost (the current version is kept as a backup).`)) return;
+  try {
+    const res = await fetch("/api/workbook", { method: "POST", headers: { "Content-Type": file.type || "application/octet-stream" }, body: file });
+    const data = await res.json().catch(() => ({}));
+    if (res.status === 401) return showLogin();
+    if (!res.ok) throw new Error(data.error || `Upload failed (${res.status})`);
+    toast(`Workbook uploaded: ${data.rows} rows`);
+    await load();
+  } catch (e) {
+    toast(e.message, { error: true });
+  } finally {
+    $("#upload-file").value = "";
+  }
 }
 
 /** An http(s) URL from a workbook cell, or "" (blocks javascript: and other schemes; adds https:// if missing). */
@@ -140,10 +190,17 @@ async function load({ keepDrawer = true } = {}) {
     const data = await api("/api/data");
     const withEmail = data.rows.filter((r) => String(r["Primary email"] || "").trim());
     Object.assign(state, { rows: withEmail, hiddenNoEmail: data.rows.length - withEmail.length, emailFinder: data.email_finder,
-      options: data.options, today: data.today, agent: data.agent });
-    $("#foot").innerHTML = `<span>Excel: ${esc(data.file)} · saved ${esc(data.modified)}</span>` +
+      options: data.options, today: data.today, agent: data.agent, cloud: !!data.cloud });
+    const fileTools = `<a class="btn small ghost" href="/api/workbook" download>⇩ Download Excel</a>` +
+      (data.cloud ? ` <button class="btn small ghost" id="upload-xlsx">⇧ Upload Excel</button> <button class="btn small ghost" id="logout">Log out</button>` : "");
+    $("#foot").innerHTML = `<span>${data.cloud ? "" : "Excel: "}${esc(data.file)} · saved ${esc(data.modified)}</span><span>${fileTools}</span>` +
       (data.agent ? `<span><button class="btn small ghost" id="agent-push">⇪ Push companies to agent</button> <button class="btn small ghost" id="agent-pull">⇩ Pull agent contacts</button></span>` : "");
     if (data.agent) wireAgentButtons();
+    if (data.cloud) {
+      $("#upload-xlsx").onclick = () => $("#upload-file").click();
+      $("#logout").onclick = logout;
+      $("#refresh").title = "Reload";
+    }
     buildFilters();
     render();
     if (keepDrawer && state.selected && !state.drawerDirty) {
@@ -171,7 +228,7 @@ async function loadSearch() {
     if (state.view === "searches") renderSearches({ refetch: changed });
   } catch { /* the app may be restarting; try again on the next tick */ }
   clearTimeout(state.pollTimer);
-  state.pollTimer = setTimeout(loadSearch, state.search?.running ? 4000 : 60000);
+  state.pollTimer = setTimeout(loadSearch, state.search?.running ? (state.cloud ? 15000 : 4000) : 60000);
 }
 
 /* ------------------------------------------------------------------ search status (top bar) */
@@ -210,7 +267,8 @@ async function findNow() {
     state.search = res;
     state.wasRunning = true;
     renderSearchStatus();
-    toast("Search started: new leads appear here in about 15 minutes");
+    toast(state.cloud ? "Search requested: GitHub starts it within a few minutes; new leads appear here in 30–60 minutes"
+      : "Search started: new leads appear here in about 15 minutes");
     clearTimeout(state.pollTimer);
     state.pollTimer = setTimeout(loadSearch, 3000);
   } catch (e) {
@@ -815,7 +873,8 @@ document.addEventListener("click", (e) => {
 $("#scrim").addEventListener("click", closeDrawer);
 // Enter in a compose field would submit the dialog's form and close it, losing edits. Only the ✕ closes it.
 $("#compose form").addEventListener("submit", (e) => { if (e.submitter?.value !== "cancel") e.preventDefault(); });
-$("#refresh").addEventListener("click", () => load().then(() => toast("Reloaded from Excel")));
+$("#refresh").addEventListener("click", () => load().then(() => toast(state.cloud ? "Reloaded" : "Reloaded from Excel")));
+$("#upload-file").addEventListener("change", (e) => uploadWorkbook(e.target.files[0]));
 $("#find-now").addEventListener("click", findNow);
 $("#sender").value = state.sender;
 $("#sender").addEventListener("change", (e) => { state.sender = e.target.value; store.set("sender", state.sender); });

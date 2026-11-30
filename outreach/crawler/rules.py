@@ -73,22 +73,42 @@ def has_mx(dom: str) -> bool:
         hit = _mx_cache.get(dom)
     if hit and (hit[0] or time.monotonic() - hit[1] < MX_NEGATIVE_TTL):
         return hit[0]
-    flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
-    try:
-        out = subprocess.run(["nslookup", "-type=mx", dom], capture_output=True, text=True, timeout=30,
-                             creationflags=flags).stdout
-        ok = mail_exchangers_ok(out)
-    except (OSError, subprocess.SubprocessError):
-        ok = False
+    ok = _mx_lookup(dom)
     with _mx_lock:
         _mx_cache[dom] = (ok, time.monotonic())
     return ok
 
 
+def _mx_lookup(dom: str) -> bool:
+    """dnspython when installed (same answer on Windows, Linux and Vercel), else the system's nslookup."""
+    try:
+        import dns.exception
+        import dns.resolver
+    except ImportError:
+        return _nslookup_mx(dom)
+    try:
+        answers = dns.resolver.resolve(dom, "MX", lifetime=20)
+    except (dns.resolver.NXDOMAIN, dns.resolver.NoAnswer, dns.resolver.NoNameservers, dns.exception.Timeout,
+            dns.name.EmptyLabel, dns.name.LabelTooLong, ValueError):
+        return False
+    # a "null MX" (exchanger ".", RFC 7505) is a domain saying it accepts no email at all
+    return any(str(r.exchange).rstrip(".") for r in answers)
+
+
+def _nslookup_mx(dom: str) -> bool:
+    flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+    try:
+        out = subprocess.run(["nslookup", "-type=mx", dom], capture_output=True, text=True, timeout=30,
+                             creationflags=flags).stdout
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return mail_exchangers_ok(out)
+
+
 def mail_exchangers_ok(nslookup_output: str) -> bool:
-    """True when nslookup lists a real mail server. A "null MX" (exchanger "." / "(root)", RFC 7505) is a domain
-    saying it accepts no email at all."""
-    hosts = re.findall(r"mail exchanger\s*=\s*(\S+)", nslookup_output, re.I)
+    """True when nslookup lists a real mail server ("(root)" or "." is a null MX: no email accepted).
+    Windows prints "mail exchanger = mx.acme.com", Linux "mail exchanger = 10 mx.acme.com."."""
+    hosts = re.findall(r"mail exchanger\s*=\s*(?:\d+\s+)?(\S+)", nslookup_output, re.I)
     return any(h.strip().rstrip(".").lower() not in ("", "(root)") for h in hosts)
 
 

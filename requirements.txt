@@ -1,0 +1,7 @@
+# The outreach app (local, Vercel dashboard and GitHub Actions search). Standard library otherwise.
+openpyxl==3.1.5
+requests==2.33.1
+beautifulsoup4==4.15.0
+lxml==6.1.1
+pg8000==1.31.7
+dnspython==2.9.2

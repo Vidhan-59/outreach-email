@@ -58,7 +58,7 @@ class DomainTest(unittest.TestCase):
 
     def test_mx_no_is_rechecked_later(self):
         rules._mx_cache.clear()
-        with mock.patch.object(rules.subprocess, "run", side_effect=OSError) as run:
+        with mock.patch.object(rules, "_mx_lookup", return_value=False) as run:
             self.assertFalse(rules.has_mx("flaky.example"))
             self.assertFalse(rules.has_mx("flaky.example"))
             self.assertEqual(run.call_count, 1)

@@ -215,3 +215,12 @@ dialog::backdrop { background: rgba(15, 25, 20, .4); }
   .compose-grid { grid-template-columns: 1fr; }
   .c-actions { width: auto; }
 }
+
+/* ---- online login ---- */
+dialog.login { border: none; border-radius: 16px; padding: 0; width: min(360px, calc(100vw - 32px)); box-shadow: 0 20px 60px rgba(0,0,0,.25); }
+dialog.login::backdrop { background: var(--forest, #12432f); }
+.login-form { display: grid; gap: 14px; padding: 28px; }
+.login-form h2 { margin: 0; font-size: 1.15rem; }
+.login-form label { display: grid; gap: 6px; font-weight: 600; }
+.login-form input { padding: 9px 11px; border: 1px solid #c9c5b8; border-radius: 9px; font: inherit; }
+.error-text { color: #a33; min-height: 1em; margin: 0; }

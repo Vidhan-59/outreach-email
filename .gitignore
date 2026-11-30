@@ -11,3 +11,7 @@ procurement-agent/.env*
 
 # machine-specific path of the data folder (kept outside OneDrive)
 data-location.txt
+
+# Vercel build output (copied from outreach/web/static)
+public/
+.vercel/

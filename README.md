@@ -11,6 +11,11 @@ One local program that finds new export buyers every day and tracks the emails y
 
 The app starts by itself, hidden, every time you sign in to Windows. Open **http://localhost:8765** in your browser, or double-click **`start-dashboard.bat`**.
 
+## Online version
+
+The dashboard can also run on Vercel, with the daily 09:30 search on GitHub Actions and the data in Neon.
+See [DEPLOY.md](DEPLOY.md) for the setup steps.
+
 ## Daily routine
 
 1. **Today's leads** shows the leads found this morning (new companies, and older ones whose email was just found), best fit first, with their **target products**. Long lists are split into pages; choose 25, 50 or 100 rows per page at the bottom.

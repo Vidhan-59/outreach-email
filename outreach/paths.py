@@ -12,9 +12,12 @@ LEAD_RUN_TOOLS = ROOT / "tools" / "lead_run"            # clusters.json, countri
 
 
 def data_dir() -> Path:
-    """OUTREACH_DATA, else the path in data-location.txt, else ./data."""
+    """OUTREACH_DATA, else (online) a temp folder for working copies, else the path in data-location.txt, else ./data."""
     if os.environ.get("OUTREACH_DATA"):
         return Path(os.environ["OUTREACH_DATA"])
+    if os.environ.get("OUTREACH_STORAGE", "").strip().lower() == "postgres":
+        import tempfile                       # Vercel and GitHub Actions: records live in Neon, files are copies
+        return Path(tempfile.gettempdir()) / "sheetal-outreach" / "data"
     location = ROOT / "data-location.txt"
     if location.exists():
         text = location.read_text(encoding="utf-8").strip()

@@ -107,6 +107,16 @@
     </form>
   </dialog>
 
+  <dialog id="login" class="login" aria-labelledby="login-title">
+    <form id="login-form" class="login-form">
+      <h2 id="login-title">Sheetal Aromatics · Outreach</h2>
+      <label>Password <input id="login-password" type="password" autocomplete="current-password" required /></label>
+      <p class="hint error-text" id="login-error" role="alert"></p>
+      <button class="btn primary" type="submit" id="login-submit">Log in</button>
+    </form>
+  </dialog>
+  <input type="file" id="upload-file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden />
+
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
   <script src="/app.js"></script>
 </body>
