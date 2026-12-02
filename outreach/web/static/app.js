@@ -814,64 +814,55 @@ function personalLine(lead) {
 
 const longDate = (iso) => (iso ? new Date(String(iso).slice(0, 10) + "T00:00:00").toLocaleDateString("en-GB", { day: "numeric", month: "long" }) : "");
 
-/** Professional plain-text emails: first email, two follow-ups (same thread), or the POPIA consent request. */
+/** Short, professional plain-text emails: first email, two follow-ups (same thread), or the POPIA consent
+ *  request. No self-introduction in the body: the sender's name is in the signature. */
 function template(lead, stepNo, senderKey) {
   const s = SENDERS[senderKey];
   const company = lead.Company;
   const p1 = firstProduct(lead);
   const products = productList(lead);
   const link = safeUrl(lead["Product link 1"]) || `https://${COMPANY.site}`;
-  const name = contactName(lead);
-  const greeting = `Dear ${name || `${company} Team`},`;
+  const greeting = `Dear ${contactName(lead) || `${company} Team`},`;
   // EU/UK (GDPR, PECR): say where the address came from.
-  const owner = /s$/i.test(company) ? `${company}'` : `${company}'s`;
-  const source = EUROPE.includes(lead.Region) ? `I came across ${owner} contact details on your website. ` : "";
+  const source = EUROPE.includes(lead.Region) ? "I found your contact details on your website. " : "";
   const personal = personalLine(lead);
-  const why = personal
-    ? `${source}${personal}`
-    : `${source}Having looked at ${owner} range, I believe ${products} could be relevant to your sourcing.`;
-  // How we work with new buyers, without repeating what the opening line already said.
-  const terms = [
-    [/specification/i, "We quote against your own specification (grade, purity and packing)."],
-    [/\bCOA\b|\bSDS\b/i, "COA and SDS are provided with every offer; other documents are confirmed per order."],
-    [null, "We usually start with a sample, then a trial lot, before regular supply on EXW, FOB or CIF terms."],
-  ].filter(([said]) => !(said && said.test(personal))).map(([, line]) => line).concat(countryLine(lead) || []);
-  const howWeWork = terms.length > 1
-    ? `When we start working with a new buyer:${terms.map((t) => `\n• ${t}`).join("")}`
-    : terms.join(" ");
-  // The search's own opening line often already says "supplier and exporter from India since 2005": don't repeat it.
-  const intro = /since 2005/i.test(personal)
-    ? `My name is ${s.name}, and I am writing from Sheetal Aromatics in Ahmedabad, India.`
-    : `My name is ${s.name}, and I am writing from Sheetal Aromatics, a supplier and exporter of raw materials based in Ahmedabad, India. We have served buyers in more than five countries since 2005.`;
-  const signature = [
-    "Kind regards,", "", s.name, "Sheetal Aromatics", `Phone / WhatsApp: ${s.phone}`,
-    `Email: ${COMPANY.email}  |  Web: ${COMPANY.site}`, COMPANY.address, "Importer Exporter Code (IEC): 0805014608",
-  ].join("\n");
-  const optOut = `\n\nIf you would prefer not to receive further emails from us, simply reply "unsubscribe" and we will remove your address.`;
-  const subject = `${p1} for ${company}: specification sheet and samples`;
+  const why = source + (personal ||
+    `Sheetal Aromatics (Ahmedabad, India) has supplied raw materials to international buyers since 2005, and ${products} may be relevant to ${company}.`);
+  // How we work, without repeating what the company-specific line already says.
+  const parts = [
+    /specification/i.test(personal) ? "" : "quote against your specification",
+    /\bCOA\b|\bSDS\b/i.test(personal) ? "" : "provide COA and SDS with every offer",
+    "start with a sample before regular supply (EXW, FOB or CIF)",
+  ].filter(Boolean);
+  const terms = `We ${parts.length > 1 ? parts.slice(0, -1).join(", ") + " and " + parts.at(-1) : parts[0]}.`
+    + (countryLine(lead) ? ` ${countryLine(lead)}` : "");
+  const signature = ["Kind regards,", s.name, "Sheetal Aromatics", `${s.phone} (phone/WhatsApp) | ${COMPANY.email}`,
+    COMPANY.site, COMPANY.address].join("\n");
+  const optOut = `\n\nTo stop receiving these emails, reply "unsubscribe".`;
+  const subject = `${p1} for ${company}: specification and sample`;
 
   if (consentOnly(lead)) {
     return {
       subject: `Permission to send ${p1} information to ${company}`,
-      body: `${greeting}\n\n${intro}\n\n${why}\n\nBefore sending any commercial information, I would like to ask your permission: may we email you specifications and availability for ${p1}?\n\nA one-word reply ("yes") is enough. If we do not hear from you, we will not contact you again.\n\nThank you for your time.\n\n${signature}`,
+      body: `${greeting}\n\n${why}\n\nMay we email you specifications and availability for ${p1}? A one-word reply ("yes") is enough. If we don't hear back, we won't write again.\n\n${signature}`,
     };
   }
   if (stepNo === 1) {
     return {
       subject,
-      body: `${greeting}\n\n${intro}\n\n${why}\n\n${howWeWork}\n\nWould a specification sheet and a sample of ${p1} be useful? If so, please let me know the grade and the approximate quantity you require, and I will come back to you with availability and a quotation.\n\nProduct details: ${link}\n\nThank you for your time. I look forward to hearing from you.\n\n${signature}${optOut}`,
+      body: `${greeting}\n\n${why}\n\n${terms}\n\nWould a specification sheet and a sample of ${p1} be useful? If so, please share the grade and approximate quantity you need.\n\nProduct details: ${link}\n\n${signature}${optOut}`,
     };
   }
   const sentOn = longDate(lead["Last sent"]);
   if (stepNo === 2) {
     return {
       subject: `Re: ${subject}`,
-      body: `${greeting}\n\nI hope you are well. I am following up on my email${sentOn ? ` of ${sentOn}` : ""} about ${p1} for ${company}.\n\nIf you are reviewing suppliers at the moment, I would be glad to send our specification sheet and arrange a sample against your requirements, so that you can compare it directly with your current material.\n\nIf this is handled by a colleague in purchasing or product development, I would be grateful if you could point me to the right person.\n\n${signature}${optOut}`,
+      body: `${greeting}\n\nFollowing up on my email${sentOn ? ` of ${sentOn}` : ""} about ${p1}. If you are reviewing suppliers, I would be glad to send a specification sheet and a sample to compare with your current material.\n\nIf someone else handles purchasing, could you point me to the right person?\n\n${signature}${optOut}`,
     };
   }
   return {
     subject: `Re: ${subject}`,
-    body: `${greeting}\n\nI appreciate that you receive many supplier enquiries, so this will be my last email on this subject.\n\nShould ${products} come up in your sourcing plans in the future, simply reply to this email and I will send specifications and samples promptly.\n\nThank you for your time and consideration.\n\n${signature}${optOut}`,
+    body: `${greeting}\n\nThis is my last note on this. If ${products} come up in your sourcing plans, simply reply and I will send specifications and samples.\n\nThank you for your time.\n\n${signature}${optOut}`,
   };
 }
 
