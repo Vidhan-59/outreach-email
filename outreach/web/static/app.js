@@ -789,14 +789,6 @@ function productList(lead) {
   const list = (lead["Recommended products"] || "").split(",").map((s) => s.trim()).filter(Boolean).slice(0, 3);
   return list.length > 1 ? list.slice(0, -1).join(", ") + " and " + list.at(-1) : list[0] || "our products";
 }
-function countryLine(lead) {
-  const c = lead.Country;
-  if (c === "United States") return "For US buyers, we can discuss the per-lot test reports you need before you commit.";
-  if (["United Arab Emirates", "Saudi Arabia", "Qatar", "Oman", "Kuwait", "Bahrain", "Malaysia", "Indonesia"].includes(c))
-    return "If you need Halal documentation, please tell us and we will confirm what is available for your product.";
-  return "";
-}
-
 /** The named contact, only when the email address is that person's own (from "Contact: Jane Doe, Buyer." in Notes). */
 function contactName(lead) {
   if (lead["Email type"] !== "Named person") return "";
@@ -804,65 +796,45 @@ function contactName(lead) {
   return m ? m[1].trim() : "";
 }
 
-/** The company-specific opening line written by the daily search. Older leads keep internal notes in "Pitch notes"
- *  (e.g. "don't claim organic"), which must never be sent, so only the crawler's own lines are used. */
-function personalLine(lead) {
-  const pitch = String(lead["Pitch notes"] || "").trim();
-  if (lead["Lead source"] !== "Daily crawler" || !pitch || /^We supply /.test(pitch)) return "";
-  return /[.!?]$/.test(pitch) ? pitch : pitch + ".";
-}
-
 const longDate = (iso) => (iso ? new Date(String(iso).slice(0, 10) + "T00:00:00").toLocaleDateString("en-GB", { day: "numeric", month: "long" }) : "");
 
-/** Short, professional plain-text emails: first email, two follow-ups (same thread), or the POPIA consent
- *  request. No self-introduction in the body: the sender's name is in the signature. */
-function template(lead, stepNo, senderKey) {
-  const s = SENDERS[senderKey];
+/** Plain-text emails in three parts: who we are, the products, COA and MSDS. No closing or signature: the
+ *  sender's mail app adds the company signature ("Best regards, ... Partners, SHEETAL AROMATICS ..."). */
+function template(lead, stepNo) {
   const company = lead.Company;
   const p1 = firstProduct(lead);
   const products = productList(lead);
+  const plural = products.includes(" and ") || products.includes(",");
   const link = safeUrl(lead["Product link 1"]) || `https://${COMPANY.site}`;
   const greeting = `Dear ${contactName(lead) || `${company} Team`},`;
+  const owner = /s$/i.test(company) ? `${company}'` : `${company}'s`;
   // EU/UK (GDPR, PECR): say where the address came from.
-  const source = EUROPE.includes(lead.Region) ? "I found your contact details on your website. " : "";
-  const personal = personalLine(lead);
-  const why = source + (personal ||
-    `Sheetal Aromatics (Ahmedabad, India) has supplied raw materials to international buyers since 2005, and ${products} may be relevant to ${company}.`);
-  // How we work, without repeating what the company-specific line already says.
-  const parts = [
-    /specification/i.test(personal) ? "" : "quote against your specification",
-    /\bCOA\b|\bSDS\b/i.test(personal) ? "" : "provide COA and SDS with every offer",
-    "start with a sample before regular supply (EXW, FOB or CIF)",
-  ].filter(Boolean);
-  const terms = `We ${parts.length > 1 ? parts.slice(0, -1).join(", ") + " and " + parts.at(-1) : parts[0]}.`
-    + (countryLine(lead) ? ` ${countryLine(lead)}` : "");
-  const signature = ["Kind regards,", s.name, "Sheetal Aromatics", `${s.phone} (phone/WhatsApp) | ${COMPANY.email}`,
-    COMPANY.site, COMPANY.address].join("\n");
-  const optOut = `\n\nTo stop receiving these emails, reply "unsubscribe".`;
-  const subject = `${p1} for ${company}: specification and sample`;
+  const source = EUROPE.includes(lead.Region) ? " I found your contact details on your website." : "";
+  const intro = `Sheetal Aromatics is a trader, custom manufacturer and exporter of aromatic chemicals and pharma raw materials, based in Ahmedabad, India, and supplying international buyers since 2005.${source}`;
+  const product = `Looking at ${owner} range, we believe ${products} could be a good fit for you. We can quote ${plural ? "them" : "it"} to your specification (grade, purity and packing). Product details: ${link}`;
+  const docs = "Every order comes with a COA and MSDS, and we are happy to share both in advance.";
+  const close = `If this is of interest, please let me know the grade and quantity you need, and we will send a quotation. If not, just reply and we won't write again.`;
+  const subject = `${p1} supply for ${company}`;
 
   if (consentOnly(lead)) {
     return {
-      subject: `Permission to send ${p1} information to ${company}`,
-      body: `${greeting}\n\n${why}\n\nMay we email you specifications and availability for ${p1}? A one-word reply ("yes") is enough. If we don't hear back, we won't write again.\n\n${signature}`,
+      subject: `${p1} for ${company}: may we send details?`,
+      body: `${greeting}\n\n${intro}\n\nWe believe ${products} could be relevant to ${company}. May we email you specifications, availability and the COA and MSDS? A one-word reply ("yes") is enough. If we don't hear back, we won't write again.\n\n`,
     };
   }
   if (stepNo === 1) {
-    return {
-      subject,
-      body: `${greeting}\n\n${why}\n\n${terms}\n\nWould a specification sheet and a sample of ${p1} be useful? If so, please share the grade and approximate quantity you need.\n\nProduct details: ${link}\n\n${signature}${optOut}`,
-    };
+    return { subject, body: `${greeting}\n\n${intro}\n\n${product}\n\n${docs}\n\n${close}\n\n` };
   }
   const sentOn = longDate(lead["Last sent"]);
   if (stepNo === 2) {
     return {
       subject: `Re: ${subject}`,
-      body: `${greeting}\n\nFollowing up on my email${sentOn ? ` of ${sentOn}` : ""} about ${p1}. If you are reviewing suppliers, I would be glad to send a specification sheet and a sample to compare with your current material.\n\nIf someone else handles purchasing, could you point me to the right person?\n\n${signature}${optOut}`,
+      body: `${greeting}\n\nFollowing up on my email${sentOn ? ` of ${sentOn}` : ""} about ${p1}. We can quote it to your specification, with the COA and MSDS shared in advance.\n\nIf purchasing is handled by a colleague, could you point me to the right person?\n\n`,
     };
   }
   return {
     subject: `Re: ${subject}`,
-    body: `${greeting}\n\nThis is my last note on this. If ${products} come up in your sourcing plans, simply reply and I will send specifications and samples.\n\nThank you for your time.\n\n${signature}${optOut}`,
+    body: `${greeting}\n\nThis is my last note on this. If ${products} ${plural ? "come" : "comes"} up in your sourcing plans, simply reply and we will send a quotation with the COA and MSDS.\n\nThank you for your time.\n\n`,
   };
 }
 
@@ -879,7 +851,7 @@ function openCompose(lead) {
   if (lead["Mail server check"] && !MAIL_SERVER_OK.includes(lead["Mail server check"])) warn.push(`Mail server check: ${lead["Mail server check"]}.`);
   $("#c-warning").textContent = warn.join(" ");
   const fill = () => {
-    const t = template(lead, Number($("#c-step").value), $("#c-sender").value);
+    const t = template(lead, Number($("#c-step").value));
     $("#c-subject").value = t.subject;
     $("#c-body").value = t.body;
   };
