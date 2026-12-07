@@ -53,7 +53,10 @@ python -m outreach status                   next search, product groups switched
 python -m outreach search --dry-run         run one search without writing the workbook
 python -m unittest discover -s tests -t .   run the tests
 powershell -ExecutionPolicy Bypass -File scripts\install-autostart.ps1 [-Remove]   start at sign-in (or stop)
+git submodule update --init                 after cloning: fetch SellBird (tools/sellbird)
 ```
+
+In Claude Code: `/lead-run <cluster> <markets>` researches new leads; `/sellbird-leads <cluster> <markets>` does the same with SellBird finding the companies and the people who buy (a free `TINYFISH_API_KEY` or `SERPER_API_KEY` in `.env` lets it search; without one Claude searches). Both write `data/leads-<cluster>-<date>.xlsx` for review and never send email.
 
 Requirements: Python 3.12 or later with `openpyxl`, `requests`, `beautifulsoup4` and `lxml`, plus Claude Code signed in. Claude Code runs the web search on your existing Claude plan.
 

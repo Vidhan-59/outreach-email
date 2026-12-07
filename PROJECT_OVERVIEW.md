@@ -8,7 +8,7 @@ Sheetal Aromatics (Ahmedabad, India, est. 2005) supplies and exports raw materia
 
 1. **Outreach app** (`outreach/`, this folder): one program, online on Vercel (or on the PC). When someone clicks Find leads it finds up to 20 new buyers with a published email and their target products, and adds them to the workbook (kept in Neon). Team members (owners: Shailesh, Vidhan) use its dashboard to compose emails, record sends, replies and outcomes, and keep follow-ups on schedule. Emails are sent manually from their own mailbox.
 2. **Procurement contact agent** (`procurement-agent/`, optional): a separate Next.js app (Neon Postgres, Hunter) that finds named buyers at a company. The dashboard can push companies to it and pull contacts back.
-3. **`/lead-run`** (`tools/lead_run/`): a manual Claude Code research command. Its rules files (clusters, countries, sanctions, duplicate check, claim check) are shared with the app's daily search.
+3. **`/lead-run`** (`tools/lead_run/`): a manual Claude Code research command. Its rules files (clusters, countries, sanctions, duplicate check, claim check) are shared with the app's daily search. **`/sellbird-leads`** does the same job with SellBird's company search and people reader (`tools/sellbird`, `tools/sellbird_bridge`; see Part 3).
 
 ```
 ┌──────────────── Vercel (or python -m outreach on the PC) ────────────────┐
@@ -210,6 +210,21 @@ A Claude Code command that finds new buyer leads for one product cluster at a ti
 | [tools/lead_run/spotcheck.py](tools/lead_run/spotcheck.py) | Re-opens a sample of sources to confirm what each lead claims. |
 
 Run data stays in git-ignored `data/`: `data/runs/*.json` (research), `data/runs/run-log.csv` (what ran where), and `data/cache/` (sanctions lists).
+
+### `/sellbird-leads`: the same review file, with SellBird finding companies and people
+
+[SellBird](https://github.com/ethanplusai/sellbird) (AGPL-3.0) is an open-source outreach platform. It sits in `tools/sellbird` as a git submodule pinned to a reviewed version (`git submodule update --init` after cloning). Two of its parts are used: its free web-search providers (TinyFish, Serper: a free key in `.env`) to list candidate companies, and its people reader (`collectors/people.py`), which reads names and job titles off a company's own pages. Its sending, address guessing, paid sources and setup are never run, and it is not deployed (`.vercelignore`).
+
+```
+candidates (SellBird search, or Claude web search) ─▶ enrich: app crawler + SellBird people reader + product match
+    ─▶ draft leads ─▶ review (buyer? right person? scores, opening line) ─▶ finalize.py ─▶ spotcheck.py ─▶ data/leads-*.xlsx
+```
+
+| Path | Role |
+|---|---|
+| [.claude/commands/sellbird-leads.md](.claude/commands/sellbird-leads.md) | The command: `/sellbird-leads <cluster> <market…>`, `contacts <run.json>`, `setup`. All `/lead-run` rules apply. |
+| [tools/sellbird_bridge/sellbird_leads.py](tools/sellbird_bridge/sellbird_leads.py) | `providers`, `discover`, `enrich`, `contacts`. Picks the contact buyer first (purchasing, then R&D/technical, then owner/MD); uses only published emails. |
+| [tests/test_sellbird_bridge.py](tests/test_sellbird_bridge.py) | Contact and email choice, search phrases (offline; skipped without the submodule). |
 
 ---
 

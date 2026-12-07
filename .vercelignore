@@ -7,3 +7,6 @@ data-location.txt
 *.xlsx
 .env
 .env.*
+# SellBird (git submodule) and its bridge run on the PC only (/sellbird-leads).
+tools/sellbird
+tools/sellbird_bridge

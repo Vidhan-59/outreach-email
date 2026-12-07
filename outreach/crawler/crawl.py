@@ -187,7 +187,8 @@ class Crawler:
         return rp
 
     def crawl(self, website, hint_urls=()):
-        """Returns {ok, root, pages: [url], emails: {email: first page url}, text, error}.
+        """Returns {ok, root, pages: [url], emails: {email: first page url}, text, error}, plus
+        html: [(url, page html)] when cfg["keep_html"] is set.
 
         Never raises: one odd website (a malformed link, an encoding the parser chokes on) must not stop a whole
         search, so anything unexpected becomes this site's error."""
@@ -239,6 +240,8 @@ class Crawler:
         texts, visited = [], set()
 
         def absorb(url, page_html):
+            if self.cfg.get("keep_html"):                 # for readers that need the markup (tools/sellbird_bridge)
+                result.setdefault("html", []).append((url, page_html))
             soup = BeautifulSoup(page_html, "lxml")
             for e in emails_in(page_html, soup):
                 result["emails"].setdefault(e, url)
