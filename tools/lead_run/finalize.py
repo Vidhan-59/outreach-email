@@ -291,7 +291,7 @@ def main():
         if l.get("pattern_email"):
             l["pattern_mx"] = mx_ok(domain(l["pattern_email"]))
         primary = email if email and status in ("VERIFIED_ON_SITE", "GENERIC") and mx == "OK" and not FREEMAIL.search(email) else ""
-        generic = bool(primary) and (status == "GENERIC" or GENERIC_LOCAL.match(primary.split("@")[0]))
+        generic = bool(primary) and (status == "GENERIC" or bool(GENERIC_LOCAL.match(primary.split("@")[0])))
         named = bool((l.get("contact_name") or "").strip())
         stats["named"] += named
         stats["named_email"] += bool(primary) and not generic
