@@ -170,6 +170,7 @@ def cmd_discover(a):
               '[{"company": "", "website": "", "source_url": ""}] and run the enrich step.')
         sys.exit(3)
     from finalize import known_companies
+    from outreach.crawler.crawl import registrable
     phrases = search_phrases(cl, info["name"], a.max_queries)
     print(f"{len(phrases)} searches with {prov} (free tier) for {cl['name']} in {info['name']}:")
     for p in phrases:
@@ -180,9 +181,11 @@ def cmd_discover(a):
     cands, dropped, seen = [], [], set()
     for phrase, b in hits:
         dom = domain(b.domain or b.website)
-        if not dom or dom in seen:
+        site = registrable(dom) if dom else ""           # info.afi-usa.com and afi-usa.com are one company
+        if not site or site in seen:
             continue
-        seen.add(dom)
+        seen.add(site)
+        dom = site
         why = candidate_ok(dom, b.name, known, skip)
         if why:
             dropped.append({"company": b.name, "website": dom, "reason": why})
