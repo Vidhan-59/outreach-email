@@ -52,6 +52,8 @@ ROLE_TIERS = [
     re.compile(r"owner|founder|ceo|chief executive|managing director|\bmd\b|president|general manager|\bgm\b|"
                r"director|partner|proprietor|coo|operations", re.I),
 ]
+SELLING_ROLE = re.compile(r"\bsales\b|marketing|business development|account (manager|executive)|customer service",
+                          re.I)
 TEMPLATE_KEY = re.compile(r"^(your|xxx|changeme|placeholder|<)", re.I)
 
 
@@ -206,6 +208,8 @@ def cmd_discover(a):
 # ── 2. enrich: crawl + SellBird people reader + product match → draft leads ──────────────────────────────────
 
 def role_tier(title: str) -> int:
+    if SELLING_ROLE.search(title or ""):
+        return len(ROLE_TIERS)                       # they sell; a supplier wants whoever buys
     for i, pat in enumerate(ROLE_TIERS):
         if pat.search(title or ""):
             return i
@@ -306,7 +310,8 @@ def read_site(website: str, cfg: dict) -> dict:
             cache[name] = usable_emails(site, name, website)
         return cache[name]
 
-    return {"ok": True, "site": site, "pages": pages, "people": people, "choice": choose_contact(people, usable)}
+    return {"ok": True, "site": site, "pages": pages, "people": people, "usable": usable,
+            "choice": choose_contact(people, usable)}
 
 
 def draft_lead(cand: dict, market: str, read: dict, index, keywords: list) -> dict:
@@ -401,6 +406,40 @@ def cmd_enrich(a):
 
 # ── 3. contacts: fill missing contacts in an existing run file ───────────────────────────────────────────────
 
+def improve_contact(lead: dict, people: list, usable) -> list:
+    """Updates a reviewed lead in place when its site shows a better contact; returns the changed fields.
+
+    Review decisions stand: names listed in the lead's 'rejected_contacts' are never brought back, and a contact
+    is replaced only by someone in an equal or better role (buyer < technical < management < other) who brings
+    their own published address. A missing email is filled with a shared inbox."""
+    rejected = {str(n).strip().lower() for n in lead.get("rejected_contacts") or []}
+    people = [p for p in people if p.get("full_name", "").strip().lower() not in rejected]
+    ch = choose_contact(people, usable)
+    person, own = ch["person"], ch["status"] == "VERIFIED_ON_SITE"
+    cur = (lead.get("contact_name") or "").strip()
+    has_own = (lead.get("email_status") or "").upper() == "VERIFIED_ON_SITE"
+    changed = []
+    if person and person["full_name"].strip().lower() != cur.lower():
+        cur_tier = role_tier(lead.get("designation", "")) if cur else len(ROLE_TIERS) + 1
+        if not cur or (own and not has_own and role_tier(person.get("title", "")) <= cur_tier):
+            lead.update(contact_name=person["full_name"], designation=person.get("title", ""),
+                        contact_source_url=person.get("evidence_url", ""))
+            changed.append(f"contact -> {person['full_name']} ({person.get('title') or 'no title'})")
+    take_email = (own and lead.get("contact_name") == (person or {}).get("full_name") and not has_own) or \
+                 (ch["status"] == "GENERIC" and not lead.get("business_email"))
+    if take_email and ch["email"] != lead.get("business_email"):
+        if lead.get("business_email"):
+            lead["other_emails"] = ", ".join(x for x in [lead.get("other_emails"), lead["business_email"]] if x)
+        lead.update(business_email=ch["email"], email_status=ch["status"], email_source_url=ch["page"])
+        changed.append(f"email -> {ch['email']}")
+    if changed:
+        bd = lead.get("score_breakdown")
+        if isinstance(bd, dict):
+            bd["contact"] = max(int(bd.get("contact") or 0), contact_points(ch))
+        lead["notes"] = (str(lead.get("notes") or "") + " Contact updated by SellBird people reader.").strip()
+    return changed
+
+
 def cmd_contacts(a):
     load_sellbird()
     path = Path(a.run)
@@ -412,24 +451,11 @@ def cmd_contacts(a):
     reads = _read_all([{"website": l["website"]} for l in want], cfg)
     changed = 0
     for lead, r in zip(want, reads):
-        if not r["ok"]:
-            continue
-        ch, person = r["choice"], r["choice"]["person"]
-        better_email = ch["status"] == "VERIFIED_ON_SITE" or (ch["status"] == "GENERIC" and not lead.get("business_email"))
-        if person and (not lead.get("contact_name") or ch["status"] == "VERIFIED_ON_SITE"):
-            lead.update(contact_name=person["full_name"], designation=person.get("title", ""),
-                        contact_source_url=person.get("evidence_url", ""))
-            changed += 1
-        if better_email:
-            if lead.get("business_email") and lead["business_email"] != ch["email"]:
-                lead["other_emails"] = ", ".join(x for x in [lead.get("other_emails"), lead["business_email"]] if x)
-            lead.update(business_email=ch["email"], email_status=ch["status"], email_source_url=ch["page"])
-            changed += 1
-        if person or better_email:
-            bd = lead.get("score_breakdown")
-            if isinstance(bd, dict):
-                bd["contact"] = max(int(bd.get("contact") or 0), contact_points(ch))
-            lead["notes"] = (str(lead.get("notes") or "") + " Contact updated by SellBird people reader.").strip()
+        if r["ok"]:
+            fields = improve_contact(lead, r["people"], r["usable"])
+            changed += len(fields)
+            if fields:
+                print(f"  {lead['company']}: {', '.join(fields)}")
     if changed:
         backup = path.with_suffix(f".before-sellbird-{dt.datetime.now():%Y%m%d-%H%M%S}.json")
         shutil.copy2(path, backup)

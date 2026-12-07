@@ -64,6 +64,43 @@ class BridgeTest(unittest.TestCase):
         self.assertEqual((c["person"], c["email"], c["status"]), (None, "", ""))
         self.assertEqual(self.b.contact_points(c), 0)
 
+    # contacts mode on a reviewed lead: review decisions stand
+
+    def _site(self, own):
+        """usable() for a site where `own` maps names to their published addresses, plus info@."""
+        return lambda name: sorted([(3, "info@acme.example", "p")] +
+                                   ([(0, own[name], "t")] if name in own else
+                                    [(2, e, "t") for e in own.values()] if name is None else []))
+
+    def test_rejected_name_is_not_brought_back(self):
+        lead = {"contact_name": "", "designation": "", "business_email": "info@acme.example", "email_status": "GENERIC",
+                "rejected_contacts": ["Private Label"], "score_breakdown": {"contact": 8}}
+        self.assertEqual(self.b.improve_contact(lead, [person("Private Label", "Service Models")], self._site({})), [])
+        self.assertEqual(lead["contact_name"], "")
+
+    def test_salesperson_does_not_replace_reviewed_ceo(self):
+        lead = {"contact_name": "Mark Becker", "designation": "CEO", "business_email": "info@acme.example",
+                "email_status": "GENERIC", "score_breakdown": {"contact": 10}}
+        people = [person("Mark Becker", "CEO"), person("Todd Strahm", "Senior Sales Director")]
+        self.assertEqual(self.b.improve_contact(lead, people, self._site({"Todd Strahm": "todd@acme.example"})), [])
+        self.assertEqual((lead["contact_name"], lead["business_email"]), ("Mark Becker", "info@acme.example"))
+
+    def test_buyer_with_own_address_replaces_ceo(self):
+        lead = {"contact_name": "Mark Becker", "designation": "CEO", "business_email": "info@acme.example",
+                "email_status": "GENERIC", "score_breakdown": {"contact": 10}}
+        people = [person("Mark Becker", "CEO"), person("Maria Lopez", "Purchasing Manager")]
+        changed = self.b.improve_contact(lead, people, self._site({"Maria Lopez": "maria@acme.example"}))
+        self.assertEqual(len(changed), 2)
+        self.assertEqual((lead["contact_name"], lead["business_email"], lead["email_status"]),
+                         ("Maria Lopez", "maria@acme.example", "VERIFIED_ON_SITE"))
+        self.assertIn("info@acme.example", lead["other_emails"])
+        self.assertEqual(lead["score_breakdown"]["contact"], 15)
+
+    def test_missing_email_filled_with_shared_inbox(self):
+        lead = {"contact_name": "", "designation": "", "business_email": "", "email_status": "", "score_breakdown": {}}
+        self.assertEqual(self.b.improve_contact(lead, [], self._site({})), ["email -> info@acme.example"])
+        self.assertEqual(lead["email_status"], "GENERIC")
+
     def test_search_phrases_are_market_specific(self):
         cl = {"search_hints": ["fragrance manufacturer <country>", "IFRA member companies"],
               "buyer_types": ["Flavour manufacturer", "fragrance manufacturer"]}

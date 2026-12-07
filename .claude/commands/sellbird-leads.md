@@ -83,8 +83,10 @@ Output: `data/runs/<cluster>-sellbird-<market>-<date>.json` (draft leads in the 
   signals in `tools/sellbird/skills/lead_qualification.md` ("Disqualification Signals": unrelated industry, no
   discoverable contact, below the size that would buy in lots).
 - **Contact.** Check the name is a current employee in that role (not a past founder, a customer quote, an author
-  or a heading). If wrong, use another person from `notes` ("Also named on site") or clear the contact. Follow
-  `tools/sellbird/skills/account_navigation.md` "Multi-Threading": one person per company first.
+  or a heading). If wrong, use another person from `notes` ("Also named on site") or clear the contact, and add
+  every name you rejected to the lead's `rejected_contacts` list (e.g. `["Private Label", "Maurice Métayer"]`) so
+  `contacts` mode never brings it back. Follow `tools/sellbird/skills/account_navigation.md` "Multi-Threading": one
+  person per company first.
 - **Fill in** `buyer_type` (one of the cluster's `buyer_types`), `employees_estimate`, `city`, `demand_evidence`
   (rewrite in plain words if needed; it must say what the company makes or sells that uses our products), and the
   score parts the bridge left at 0 or estimated: `fit` (0–30), `evidence` (0–25), `size` (0–15), `market` (0–15,
@@ -109,7 +111,10 @@ OFAC/UN sanctions, claim check, scoring → `data/leads-<cluster>-<date>.xlsx`),
 `/sellbird-leads contacts data/runs/<file>.json`:
 `python -X utf8 tools/sellbird_bridge/sellbird_leads.py contacts data/runs/<file>.json` reads the site of every
 lead without a named contact who has their own published email, and fills in a better contact or email (it keeps a
-copy of the file first). Review each changed contact as in Step 5 ("Contact"), then re-run `/lead-run` Step 6 with
+copy of the file first). Review decisions stand: names in `rejected_contacts` are skipped, and a contact is replaced
+only by someone in an equal or better role (buyer, then technical, then management; sales and marketing last) who
+brings their own published address. On a run the bridge itself made, it usually finds nothing new: the site reader
+already ran. Review each changed contact as in Step 5 ("Contact"), then re-run `/lead-run` Step 6 with
 `--out` set to that run's existing workbook (confirm with the user before replacing it), then Step 7.
 
 ## Updating SellBird
