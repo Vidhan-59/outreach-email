@@ -264,20 +264,31 @@ def page_text(html: str) -> str:
 
 
 def evidence_from(pages: list, index, keywords: list) -> dict:
-    """Which of our products (or cluster keywords) the site's own pages mention, and where."""
+    """Which of our products (or cluster keywords) the site's own pages mention, and where: `product_pages` maps
+    each product to the first page that names it (products are found across all pages, so one page can't stand
+    for all of them)."""
     from outreach.crawler.match import keyword_hits, match_products
-    prods, kws, prod_page, kw_page = [], [], "", ""
+    prods, kws, prod_pages, kw_page = [], [], {}, ""
     for url, html in pages:
         text = page_text(html)
         for p in match_products(text, index):
             if p not in prods:
                 prods.append(p)
-                prod_page = prod_page or url
+                prod_pages[p] = url
         for k in keyword_hits(text, keywords):
             if k not in kws:
                 kws.append(k)
                 kw_page = kw_page or url
-    return {"products": prods, "keywords": kws, "product_page": prod_page, "keyword_page": kw_page}
+    return {"products": prods, "keywords": kws, "product_pages": prod_pages,
+            "product_page": prod_pages[prods[0]] if prods else "", "keyword_page": kw_page}
+
+
+def evidence_text(products: list, pages: dict) -> str:
+    """'Own site lists A, B (url1); C (url2).': each product with the page it was read on."""
+    by_page: dict[str, list] = {}
+    for p in products:
+        by_page.setdefault(pages[p], []).append(p)
+    return "Own site lists " + "; ".join(f"{', '.join(ps)} ({url})" for url, ps in by_page.items()) + "."
 
 
 def describe(html_pages: list) -> str:
@@ -321,7 +332,7 @@ def draft_lead(cand: dict, market: str, read: dict, index, keywords: list) -> di
     ev = evidence_from(read["pages"], index, keywords)
     person = choice["person"] or {}
     if ev["products"]:
-        evidence = f"Own site lists {', '.join(ev['products'][:6])} ({ev['product_page']})."
+        evidence = evidence_text(ev["products"][:6], ev["product_pages"])
         level, fit, ev_pts = "product", min(30, 14 + 4 * len(ev["products"])), min(25, 15 + 2 * len(ev["products"]))
     elif ev["keywords"]:
         evidence = f"Own site describes work in: {', '.join(ev['keywords'][:6])} ({ev['keyword_page']})."

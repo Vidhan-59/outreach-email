@@ -101,6 +101,23 @@ class BridgeTest(unittest.TestCase):
         self.assertEqual(self.b.improve_contact(lead, [], self._site({})), ["email -> info@acme.example"])
         self.assertEqual(lead["email_status"], "GENERIC")
 
+    def test_evidence_names_the_page_each_product_is_on(self):
+        # products are read across all pages; the first page must not stand for products found elsewhere
+        page = lambda body: f"<html><body><p>{body}</p></body></html>"
+        index = [("Turmeric Powder", ["turmeric"]), ("Moringa Powder", ["moringa"])]
+        match = lambda text, idx: [name for name, words in idx if any(w in text.lower() for w in words)]
+        import outreach.crawler.match as m
+        real, m.match_products = m.match_products, match
+        try:
+            ev = self.b.evidence_from([("https://a.example/news", page("We stock turmeric.")),
+                                       ("https://a.example/products", page("Moringa leaf powder"))], index, [])
+        finally:
+            m.match_products = real
+        self.assertEqual(ev["product_pages"], {"Turmeric Powder": "https://a.example/news",
+                                               "Moringa Powder": "https://a.example/products"})
+        self.assertEqual(self.b.evidence_text(ev["products"], ev["product_pages"]),
+                         "Own site lists Turmeric Powder (https://a.example/news); Moringa Powder (https://a.example/products).")
+
     def test_search_phrases_are_market_specific(self):
         cl = {"search_hints": ["fragrance manufacturer <country>", "IFRA member companies"],
               "buyer_types": ["Flavour manufacturer", "fragrance manufacturer"]}
