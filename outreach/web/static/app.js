@@ -798,23 +798,34 @@ function contactName(lead) {
 
 const longDate = (iso) => (iso ? new Date(String(iso).slice(0, 10) + "T00:00:00").toLocaleDateString("en-GB", { day: "numeric", month: "long" }) : "");
 
-/** Plain-text emails in three parts: who we are, the products, COA and MSDS. No closing or signature: the
- *  sender's mail app adds the company signature ("Best regards, ... Partners, SHEETAL AROMATICS ..."). */
-function template(lead, stepNo) {
+/** Plain-text emails. The first is a company introduction: who we are, what we supply, how we work with a new
+ *  customer, one small ask. It claims only what Sheetal may claim (supplier and exporter since 2005, quotes to
+ *  specification, COA and MSDS, sample then trial then regular orders). No closing or signature: the sender's
+ *  mail app adds the company signature ("Best regards, ... Partners, SHEETAL AROMATICS ..."). */
+function template(lead, stepNo, senderKey) {
   const company = lead.Company;
+  const hasProducts = Boolean((lead["Recommended products"] || "").trim());
   const p1 = firstProduct(lead);
   const products = productList(lead);
   const plural = products.includes(" and ") || products.includes(",");
   const link = safeUrl(lead["Product link 1"]) || `https://${COMPANY.site}`;
   const greeting = `Dear ${contactName(lead) || `${company} Team`},`;
   const owner = /s$/i.test(company) ? `${company}'` : `${company}'s`;
+  const sender = (SENDERS[senderKey] || SENDERS[state.sender] || SENDERS.Vidhan).name;
   // EU/UK (GDPR, PECR): say where the address came from.
-  const source = EUROPE.includes(lead.Region) ? " I found your contact details on your website." : "";
-  const intro = `Sheetal Aromatics is a trader, custom manufacturer and exporter of aromatic chemicals and pharma raw materials, based in Ahmedabad, India, and supplying international buyers since 2005.${source}`;
-  const product = `Looking at ${owner} range, we believe ${products} could be a good fit for you. We can quote ${plural ? "them" : "it"} to your specification (grade, purity and packing). Product details: ${link}`;
-  const docs = "Every order comes with a COA and MSDS, and we are happy to share both in advance.";
-  const close = `If this is of interest, please let me know the grade and quantity you need, and we will send a quotation. If not, just reply and we won't write again.`;
-  const subject = `${p1} supply for ${company}`;
+  const source = EUROPE.includes(lead.Region) ? " I found your contact details on your company website." : "";
+  const intro = `My name is ${sender}, and I am a partner at Sheetal Aromatics, a supplier and exporter of raw materials based in Ahmedabad, India. Since 2005 we have supplied manufacturers, formulators and distributors in India and overseas.${source}`;
+  const range = "Our range covers aromatic chemicals, pharma intermediates, essential oils, botanical powders, and food and pharma ingredients."
+    + (hasProducts ? ` Looking at ${owner} range, ${products} ${plural ? "look" : "looks"} close to the materials you use.` : "");
+  const how = "This is how we usually work with a new customer:\n"
+    + "- We quote to your specification: grade, purity and packing.\n"
+    + "- Every shipment comes with a COA and MSDS, and we can share both before you order.\n"
+    + "- Most customers begin with a sample, then place a trial order, and move to regular supply once the material is approved.";
+  const why = "I am not writing with a particular offer. I would just like you to have a reliable contact in India in case you are reviewing suppliers or need a second source for any of these materials."
+    + ` If it helps, I can send our product list or the specifications for ${p1}. Product details: ${link}`
+    + "\n\nIf someone else handles raw-material purchasing, I would be grateful if you could point me to them.";
+  const optOut = "If you would rather not hear from us again, please reply and let me know.";
+  const subject = "Introduction: Sheetal Aromatics, Ahmedabad, India";
 
   if (consentOnly(lead)) {
     return {
@@ -823,7 +834,7 @@ function template(lead, stepNo) {
     };
   }
   if (stepNo === 1) {
-    return { subject, body: `${greeting}\n\n${intro}\n\n${product}\n\n${docs}\n\n${close}\n\n` };
+    return { subject, body: `${greeting}\n\n${intro}\n\n${range}\n\n${how}\n\n${why}\n\n${optOut}\n\n` };
   }
   const sentOn = longDate(lead["Last sent"]);
   if (stepNo === 2) {
@@ -851,7 +862,7 @@ function openCompose(lead) {
   if (lead["Mail server check"] && !MAIL_SERVER_OK.includes(lead["Mail server check"])) warn.push(`Mail server check: ${lead["Mail server check"]}.`);
   $("#c-warning").textContent = warn.join(" ");
   const fill = () => {
-    const t = template(lead, Number($("#c-step").value));
+    const t = template(lead, Number($("#c-step").value), $("#c-sender").value);
     $("#c-subject").value = t.subject;
     $("#c-body").value = t.body;
   };
