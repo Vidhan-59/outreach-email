@@ -26,7 +26,7 @@ const PAGE_SIZES = [25, 50, 100];
 const localToday = () => { const d = new Date(); return new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10); };
 
 const state = {
-  rows: [], hiddenNoEmail: 0, emailFinder: null, options: {}, today: localToday(), agent: false,
+  rows: [], hiddenNoEmail: 0, emailFinder: null, options: {}, products: {}, today: localToday(), agent: false,
   view: "today", sort: {}, selected: null, drawerDirty: false,
   page: {}, pageSize: PAGE_SIZES.includes(Number(store.get("pageSize"))) ? Number(store.get("pageSize")) : 25,
   activityPage: 1, historyPage: 1, historyRuns: [],
@@ -192,7 +192,7 @@ async function load({ keepDrawer = true } = {}) {
     const data = await api("/api/data");
     const withEmail = data.rows.filter((r) => String(r["Primary email"] || "").trim());
     Object.assign(state, { rows: withEmail, hiddenNoEmail: data.rows.length - withEmail.length, emailFinder: data.email_finder,
-      options: data.options, today: data.today, agent: data.agent, cloud: !!data.cloud });
+      options: data.options, products: data.products || {}, today: data.today, agent: data.agent, cloud: !!data.cloud });
     const fileTools = `<a class="btn small ghost" href="/api/workbook" download>⇩ Download Excel</a>` +
       (data.cloud ? ` <button class="btn small ghost" id="upload-xlsx">⇧ Upload Excel</button> <button class="btn small ghost" id="logout">Log out</button>` : "");
     $("#foot").innerHTML = `<span>${data.cloud ? "" : "Excel: "}${esc(data.file)} · saved ${esc(data.modified)}</span><span>${fileTools}</span>` +
@@ -784,11 +784,6 @@ function closeDrawer() {
 }
 
 /* ------------------------------------------------------------------ compose */
-const firstProduct = (lead) => (lead["Recommended products"] || "").split(",")[0].trim() || "our products";
-function productList(lead) {
-  const list = (lead["Recommended products"] || "").split(",").map((s) => s.trim()).filter(Boolean).slice(0, 3);
-  return list.length > 1 ? list.slice(0, -1).join(", ") + " and " + list.at(-1) : list[0] || "our products";
-}
 /** The named contact, only when the email address is that person's own (from "Contact: Jane Doe, Buyer." in Notes). */
 function contactName(lead) {
   if (lead["Email type"] !== "Named person") return "";
@@ -798,54 +793,101 @@ function contactName(lead) {
 
 const longDate = (iso) => (iso ? new Date(String(iso).slice(0, 10) + "T00:00:00").toLocaleDateString("en-GB", { day: "numeric", month: "long" }) : "");
 
-/** Plain-text emails. The first is a company introduction: who we are, what we supply, how we work with a new
- *  customer, one small ask. It claims only what Sheetal may claim (supplier and exporter since 2005, quotes to
- *  specification, COA and MSDS, sample then trial then regular orders). No closing or signature: the sender's
- *  mail app adds the company signature ("Best regards, ... Partners, SHEETAL AROMATICS ..."). */
-function template(lead, stepNo, senderKey) {
+/** The lead's recommended products (up to 3), each with what the workbook's Products tab records about it. */
+function leadProducts(lead) {
+  const names = (lead["Recommended products"] || "").split(",").map((s) => s.trim()).filter(Boolean).slice(0, 3);
+  return names.map((name, i) => {
+    const p = state.products[name] || {};
+    const link = safeUrl(p["Email link (tracked)"]) || safeUrl(lead[`Product link ${i + 1}`]);
+    return { name, cas: p["CAS number"], grade: p["Typical grade"], form: p["Physical form"], uses: p.Applications, link };
+  });
+}
+const joinAnd = (list, and = "and") => (list.length > 1 ? `${list.slice(0, -1).join(", ")} ${and} ${list.at(-1)}` : list[0] || "");
+
+/** Which of the lead's products its own website shows it works with: the ones named (or whose CAS number is given)
+ *  in the research evidence, i.e. Demand_Evidence on a product-level lead, or "Evidence: site mentions ..." in Notes.
+ *  A recommended product the research only inferred (category match, default pick) is not "seen". */
+function seenOnSite(lead, items) {
+  const evidence = [
+    String(lead["Evidence level"] || "").toLowerCase() === "product" ? lead.Demand_Evidence : "",
+    (String(lead.Notes || "").match(/Evidence: site mentions (.*?)\.(?:\s|$)/) || [])[1],
+  ].filter(Boolean).join(" ").toLowerCase();
+  if (!evidence) return [];
+  return items.filter((p) => evidence.includes(p.name.toLowerCase()) || (p.cas && evidence.includes(String(p.cas).toLowerCase())));
+}
+
+/** Plain-text emails. The first is a product-supply email, not a general introduction: "your website shows you work
+ *  with these products; we supply them and can supply them to you", then the product block (only facts from the
+ *  Products tab), what we provide, and a request for the buyer's requirements. It says "you work with" only for
+ *  products the research saw on the company's own site; other recommended products are offered as relevant.
+ *  Company claims stay within what Sheetal may claim (supplier and export partner since 2005; no manufacturing or
+ *  certifications). No closing or signature: the sender's mail app adds the company signature. */
+function template(lead, stepNo) {
   const company = lead.Company;
-  const hasProducts = Boolean((lead["Recommended products"] || "").trim());
-  const p1 = firstProduct(lead);
-  const products = productList(lead);
-  const plural = products.includes(" and ") || products.includes(",");
-  const link = safeUrl(lead["Product link 1"]) || `https://${COMPANY.site}`;
-  const greeting = `Dear ${contactName(lead) || `${company} Team`},`;
+  const all = leadProducts(lead);
+  const seen = seenOnSite(lead, all);
+  const others = all.filter((p) => !seen.includes(p));
+  const items = [...seen, ...others];                      // the products they work with come first everywhere
+  const names = (list) => joinAnd(list.map((p) => p.name));
+  const withCas = (list) => joinAnd(list.map((p) => (p.cas ? `${p.name} (CAS ${p.cas})` : p.name)));
+  const them = (list) => (list.length > 1 ? "them" : "it");
+  const products = items.length ? names(items) : "our products";
+  const plural = items.length > 1;
   const owner = /s$/i.test(company) ? `${company}'` : `${company}'s`;
-  const sender = (SENDERS[senderKey] || SENDERS[state.sender] || SENDERS.Vidhan).name;
+  const greeting = `Dear ${contactName(lead) || "Procurement & Sourcing Team"},`;
   // EU/UK (GDPR, PECR): say where the address came from.
-  const source = EUROPE.includes(lead.Region) ? " I found your contact details on your company website." : "";
-  const intro = `My name is ${sender}, and I am a partner at Sheetal Aromatics, a supplier and exporter of raw materials based in Ahmedabad, India. Since 2005 we have supplied manufacturers, formulators and distributors in India and overseas.${source}`;
-  const range = "Our range covers aromatic chemicals, pharma intermediates, essential oils, botanical powders, and food and pharma ingredients."
-    + (hasProducts ? ` Looking at ${owner} range, ${products} ${plural ? "look" : "looks"} close to the materials you use.` : "");
-  const how = "This is how we usually work with a new customer:\n"
-    + "- We quote to your specification: grade, purity and packing.\n"
-    + "- Every shipment comes with a COA and MSDS, and we can share both before you order.\n"
-    + "- Most customers begin with a sample, then place a trial order, and move to regular supply once the material is approved.";
-  const why = "I am not writing with a particular offer. I would just like you to have a reliable contact in India in case you are reviewing suppliers or need a second source for any of these materials."
-    + ` If it helps, I can send our product list or the specifications for ${p1}. Product details: ${link}`
-    + "\n\nIf someone else handles raw-material purchasing, I would be grateful if you could point me to them.";
-  const optOut = "If you would rather not hear from us again, please reply and let me know.";
-  const subject = "Introduction: Sheetal Aromatics, Ahmedabad, India";
+  const source = EUROPE.includes(lead.Region) ? " We found your contact details on your company website." : "";
+  const about = "A little about us: established in 2005 and based in Ahmedabad, Gujarat, India, Sheetal Aromatics is a supplier and export partner for aromatic chemicals, specialty chemicals, pharmaceutical intermediates, essential oils, and food and pharma ingredients. We focus on reliable sourcing, consistent quality and competitive pricing.";
+  const subjectNames = items.slice(0, 3).map((p) => p.name);
+  const subject = items.length
+    ? `Supply of ${items.length === 1 && items[0].cas ? `${items[0].name} (CAS ${items[0].cas})` : joinAnd(subjectNames, "&")} to ${company} | Sheetal Aromatics, India`
+    : `Raw material supply to ${company} | Sheetal Aromatics, India`;
+  // "You work with X; we supply X." Only the products seen on their site are stated as theirs.
+  const why = (seen.length
+    ? `While going through ${owner} website, we noticed that you work with ${withCas(seen)}. We supply ${seen.length > 1 ? "these products" : "this product"} and would be glad to supply ${them(seen)} to ${company}.`
+      + (others.length ? ` We can also supply ${names(others)}, which may be useful to you as well.` : "")
+    : items.length
+      ? `Looking at ${owner} products, we believe ${withCas(items)} ${plural ? "are" : "is"} used in your line of work. We supply ${plural ? "these products" : "this product"} and would be glad to supply ${them(items)} to ${company}.`
+      : `Looking at ${owner} products, we believe our aromatic chemicals and pharma raw materials could be useful to you, and we would be glad to supply them to ${company}.`) + source;
 
   if (consentOnly(lead)) {
     return {
-      subject: `${p1} for ${company}: may we send details?`,
-      body: `${greeting}\n\n${intro}\n\nWe believe ${products} could be relevant to ${company}. May we email you specifications, availability and the COA and MSDS? A one-word reply ("yes") is enough. If we don't hear back, we won't write again.\n\n`,
+      subject,
+      body: `${greeting}\n\nGreetings from Sheetal Aromatics, India.\n\n${why}\n\n${about}\n\nMay we email you the specifications, prices and the COA and SDS for ${items.length > 1 ? "these products" : items.length ? "this product" : "our products"}? A one-word reply ("yes") is enough. If we don't hear back, we won't write again.\n\n`,
     };
   }
   if (stepNo === 1) {
-    return { subject, body: `${greeting}\n\n${intro}\n\n${range}\n\n${how}\n\n${why}\n\n${optOut}\n\n` };
+    const block = (p) => [`Product: ${p.name}`, p.cas && `CAS Number: ${p.cas}`, p.grade && `Typical Grade: ${p.grade}`,
+      p.form && `Available Forms: ${p.form}`, p.uses && `Applications: ${p.uses}`, p.link && `Product Details: ${p.link}`]
+      .filter(Boolean).join("\n");
+    const offering = items.length
+      ? `${plural ? "Products" : "Product"} We Can Supply to ${company}\n\n${items.map(block).join("\n\n")}\n\n`
+      : "";
+    const support = "With Every Supply\n\n"
+      + "- Competitive FOB and CIF quotations, to your specification\n"
+      + "- Product specification and the latest COA\n"
+      + "- Technical Data Sheet (TDS) and Safety Data Sheet (SDS)\n"
+      + "- Packing as per your requirement\n"
+      + "- Samples for quality evaluation before you order";
+    const ask = "Your Requirement\n\n"
+      + `If you are currently buying ${items.length ? (plural ? "any of these" : "this product") : "these materials"}, please share your requirement: grade or purity, form, estimated quantity, packing and destination port. We will send you a quotation along with the COA and SDS.\n\n`
+      + "If purchasing is handled by a colleague, we would be grateful if you could forward this email to them or point us to the right person.";
+    const optOut = "If you would prefer not to receive further emails from us, please reply and let us know.";
+    return {
+      subject,
+      body: `${greeting}\n\nGreetings from Sheetal Aromatics, India!\n\n${why}\n\n${offering}${support}\n\n${ask}\n\n${about}\n\n${optOut}\n\n`,
+    };
   }
   const sentOn = longDate(lead["Last sent"]);
   if (stepNo === 2) {
     return {
       subject: `Re: ${subject}`,
-      body: `${greeting}\n\nFollowing up on my email${sentOn ? ` of ${sentOn}` : ""} about ${p1}. We can quote it to your specification, with the COA and MSDS shared in advance.\n\nIf purchasing is handled by a colleague, could you point me to the right person?\n\n`,
+      body: `${greeting}\n\nFollowing up on our email${sentOn ? ` of ${sentOn}` : ""} about supplying ${products} to ${company}. We can quote ${plural ? "them" : "it"} to your specification, with the COA and SDS shared in advance, and send a sample first if you would like to test the material.\n\nIf purchasing is handled by a colleague, could you point us to the right person?\n\n`,
     };
   }
   return {
     subject: `Re: ${subject}`,
-    body: `${greeting}\n\nThis is my last note on this. If ${products} ${plural ? "come" : "comes"} up in your sourcing plans, simply reply and we will send a quotation with the COA and MSDS.\n\nThank you for your time.\n\n`,
+    body: `${greeting}\n\nThis is our last note on this. If ${products} ${plural ? "come" : "comes"} up in your sourcing plans, simply reply and we will send a quotation with the COA and SDS.\n\nThank you for your time.\n\n`,
   };
 }
 
@@ -862,7 +904,7 @@ function openCompose(lead) {
   if (lead["Mail server check"] && !MAIL_SERVER_OK.includes(lead["Mail server check"])) warn.push(`Mail server check: ${lead["Mail server check"]}.`);
   $("#c-warning").textContent = warn.join(" ");
   const fill = () => {
-    const t = template(lead, Number($("#c-step").value), $("#c-sender").value);
+    const t = template(lead, Number($("#c-step").value));
     $("#c-subject").value = t.subject;
     $("#c-body").value = t.body;
   };

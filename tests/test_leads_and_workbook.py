@@ -113,6 +113,43 @@ class LeadRulesTest(unittest.TestCase):
         self.assertEqual(next_follow_up(lead), "2026-11-29")
 
 
+class ProductsTabTest(unittest.TestCase):
+    """Compose writes product blocks only from what the Products tab records."""
+
+    def test_products_keyed_by_name_with_filled_email_fields_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "master.xlsx"
+            make_workbook(path)
+            wb = load_workbook(path)
+            del wb["Products"]
+            ws = wb.create_sheet("Products")
+            ws.append(["Priority", "Category", "Product name", "CAS number", "Typical grade", "Physical form",
+                       "Short description", "Applications", "Email link (tracked)"])
+            ws.append(["1", "Aromatic Chemicals", "Benzyl Acetate", "140-11-4", "99%+", "Liquid", "Ester.",
+                       "Perfumery, Flavours", "https://example.com/benzyl-acetate"])
+            ws.append(["2", "Specialty Chemicals", " Test Salt ", None, "", "Powder", None, None, None])
+            ws.append([None] * 9)
+            wb.save(path)
+            products = Leads(MasterWorkbook(path, Path(tmp) / "backups")).products()
+        self.assertEqual(products, {
+            "Benzyl Acetate": {"CAS number": "140-11-4", "Typical grade": "99%+", "Physical form": "Liquid",
+                               "Applications": "Perfumery, Flavours",
+                               "Email link (tracked)": "https://example.com/benzyl-acetate"},
+            "Test Salt": {"Physical form": "Powder"},
+        })
+
+    def test_no_products_tab_means_no_products(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "master.xlsx"
+            make_workbook(path)
+            wb = load_workbook(path)
+            del wb["Products"]
+            wb.save(path)
+            leads = Leads(MasterWorkbook(path, Path(tmp) / "backups"))
+            self.assertEqual(leads.products(), {})
+            self.assertEqual(len(leads.all()[1]), 4)
+
+
 class AppendLeadsTest(unittest.TestCase):
     def test_append_assigns_ids_skips_known_sites_and_adds_columns(self):
         with tempfile.TemporaryDirectory() as tmp:

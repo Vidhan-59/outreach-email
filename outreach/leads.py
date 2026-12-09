@@ -105,21 +105,55 @@ def _read_leads(wb) -> tuple[list[str], list[dict]]:
     return list(col), rows
 
 
+# What an email may say about a product: only what the Products tab records.
+PRODUCT_FIELDS = ("CAS number", "Typical grade", "Physical form", "Applications", "Email link (tracked)")
+
+
+def _read_products(wb) -> dict[str, dict]:
+    """Products tab rows keyed by product name, with only PRODUCT_FIELDS that have a value. {} without the tab."""
+    if "Products" not in wb.sheetnames:
+        return {}
+    rows_iter = wb["Products"].iter_rows(values_only=True)
+    col = {name: i for i, name in enumerate(next(rows_iter, ())) if name}
+    if "Product name" not in col:
+        return {}
+    cell = lambda values, name: values[col[name]] if name in col and col[name] < len(values) else None  # noqa: E731
+    out = {}
+    for values in rows_iter:
+        name = str(cell(values, "Product name") or "").strip()
+        if name:
+            out[name] = {f: str(v).strip() for f in PRODUCT_FIELDS if (v := cell(values, f)) not in (None, "")}
+    return out
+
+
+def _read_all(wb) -> tuple[list[str], list[dict], dict[str, dict]]:
+    return (*_read_leads(wb), _read_products(wb))
+
+
 # --------------------------------------------------------------------------- service
 class Leads:
     def __init__(self, store: MasterWorkbook):
         self.store = store
-        self._cache: tuple[float, list[str], list[dict]] | None = None   # (file mtime, columns, rows)
+        # (file mtime, columns, rows, products)
+        self._cache: tuple[float, list[str], list[dict], dict[str, dict]] | None = None
         self._cache_lock = threading.Lock()
 
-    def all(self) -> tuple[list[str], list[dict]]:
-        """Every lead (a fresh copy of each dict). Re-read only when the file changed on disk."""
+    def _cached(self) -> tuple[float, list[str], list[dict], dict[str, dict]]:
+        """The workbook's leads and products, re-read only when the file changed on disk."""
         with self._cache_lock:
             mtime = self.store.mtime()
             if not self._cache or self._cache[0] != mtime:
-                self._cache = (mtime, *self.store.read(_read_leads))
-            _, columns, rows = self._cache
-            return list(columns), [dict(r) for r in rows]
+                self._cache = (mtime, *self.store.read(_read_all))
+            return self._cache
+
+    def all(self) -> tuple[list[str], list[dict]]:
+        """Every lead (a fresh copy of each dict)."""
+        _, columns, rows, _ = self._cached()
+        return list(columns), [dict(r) for r in rows]
+
+    def products(self) -> dict[str, dict]:
+        """The Products tab (a fresh copy), for composing emails."""
+        return {name: dict(p) for name, p in self._cached()[3].items()}
 
     def get(self, lead_id: str) -> dict:
         for lead in self.all()[1]:

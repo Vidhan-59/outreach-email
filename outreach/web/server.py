@@ -6,7 +6,7 @@ Online (Vercel, app.py -> web/wsgi.py): every API call needs the login cookie (a
 refused (Origin must match the dashboard's own host; the cookie is SameSite=Strict).
 
 GET  /api/health                      app id + version (used to detect an already-running app)
-GET  /api/data                        all leads, columns, dropdown options, email-finder counts
+GET  /api/data                        all leads, columns, dropdown options, Products tab, email-finder counts
 GET  /api/activity?page=1&size=50     a page of the Activity log, newest first
 GET  /api/search                      lead-search status: running/progress, last result, clusters, markets
 GET  /api/search/history              past searches (run-log.csv)
@@ -202,7 +202,7 @@ def make_handler(app: App | Callable[[], App], cloud: bool = False) -> type[Base
             app = get_app()
             columns, rows = app.leads.all()
             self._json(200, {
-                "columns": columns, "rows": rows, "options": app.leads.options(),
+                "columns": columns, "rows": rows, "options": app.leads.options(), "products": app.leads.products(),
                 "file": "Online workbook (Neon)" if storage.cloud() else str(app.store.path),
                 "modified": app.store.modified().strftime("%d %b %Y, %H:%M"), "cloud": cloud,
                 "today": dt.date.today().isoformat(), "agent": agent_sync.config() is not None,
