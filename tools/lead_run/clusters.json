@@ -94,8 +94,9 @@
       "buyer_types": ["Food ingredient distributor", "Food / beverage manufacturer", "Feed manufacturer", "Pharma excipient distributor"],
       "evidence_hint": "Distributor catalogues listing the products; manufacturers whose ingredient lists show them.",
       "search_hints": ["food ingredients distributor <country> sodium benzoate", "potassium sorbate distributor <country>", "calcium propionate bakery ingredients <country>"],
-      "hs": {},
-      "aliases": {},
+      "hs": {"Sodium Benzoate": "291631", "Potassium Sorbate": "291619", "Calcium Propionate": "291550", "Sorbitol 70% Solution": "290544"},
+      "comtrade_codes": ["291619", "291631", "291550", "290544"],
+      "aliases": {"e202": "Potassium Sorbate", "e 202": "Potassium Sorbate", "e211": "Sodium Benzoate", "e 211": "Sodium Benzoate", "e282": "Calcium Propionate", "e 282": "Calcium Propionate", "calcium propanoate": "Calcium Propionate", "sorbitol": "Sorbitol 70% Solution", "e420": "Sorbitol 70% Solution"},
       "before_running": ["Commodity, price-driven category with strong Chinese competition: confirm Sheetal can quote competitively and supply food-grade documentation before running."]
     },
     {
